@@ -1,0 +1,781 @@
+import { createHmac } from 'node:crypto';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { StoreConfig } from '@cestavoa/shared';
+import type { StoreAdapter } from '@cestavoa/adapters';
+import { createApp } from './app.js';
+import { InMemoryCache } from './lib/cache.js';
+import { InMemoryRepository } from './lib/repository.js';
+
+function createMockAdapterFactory(): (store: StoreConfig) => StoreAdapter {
+  return (store) => ({
+    async getRegionId() {
+      return `reg-${store.id}`;
+    },
+    async search(query) {
+      const q = query.toLowerCase();
+      if (q.includes('leite')) {
+        const prices: Record<string, { italac: number; itambe: number }> = {
+          atacadao: { italac: 459, itambe: 529 },
+          apoio: { italac: 489, itambe: 599 },
+          supernosso: { italac: 549, itambe: 619 },
+        };
+        const p = prices[store.id] ?? { italac: 500, itambe: 600 };
+        return [
+          {
+            skuId: `${store.id}-leite-italac`,
+            productId: 'p1',
+            sellerId: '1',
+            name: 'Leite Longa Vida Italac Integral 1L',
+            brand: 'Italac',
+            unitPriceCents: p.italac,
+            effectivePriceCents: p.italac,
+            measurementUnit: 'un',
+            unitMultiplier: 1,
+            imageUrl: '',
+            available: true,
+          },
+          {
+            skuId: `${store.id}-leite-itambe`,
+            productId: 'p2',
+            sellerId: '1',
+            name: 'Leite UHT Integral Itambé 1L',
+            brand: 'Itambé',
+            unitPriceCents: p.itambe,
+            effectivePriceCents: p.itambe,
+            measurementUnit: 'un',
+            unitMultiplier: 1,
+            imageUrl: '',
+            available: true,
+          },
+        ];
+      }
+      return [];
+    },
+    cartLink(items) {
+      return `${store.checkoutBaseUrl}/checkout/cart/add?` +
+        items.map((i) => `sku=${i.skuId}&qty=${i.qty}&seller=${i.sellerId}`).join('&') +
+        '&sc=1';
+    },
+  });
+}
+
+test('POST /v1/match compara 3 mercados, gera link curto /r/:code e permite troca de marca', async () => {
+  const repo = new InMemoryRepository();
+  const app = createApp({
+    repo,
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    publicBaseUrl: 'http://localhost:3001',
+    delayMs: 0,
+  });
+
+  const matchRes = await app.request('/v1/match', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cep: '30130-010',
+      rawText: '5 caixas de leite integral',
+    }),
+  });
+
+  assert.equal(matchRes.status, 200);
+  const data = (await matchRes.json()) as any;
+  assert.equal(data.stores.length, 3);
+  assert.equal(data.cheapestStoreId, 'atacadao');
+  assert.equal(data.stores[0].totalCents, 459 * 5);
+  assert.equal(data.savingsCents, (549 - 459) * 5);
+  assert.ok(data.stores[0].rawCartUrl.startsWith('https://secure.atacadao.com.br/checkout/cart/add?'));
+
+  const shortCode = data.stores[0].shortCartUrl.split('/r/')[1];
+  const redir = await app.request(`/r/${shortCode}`);
+  assert.equal(redir.status, 302);
+  assert.ok(redir.headers.get('location')?.includes('secure.atacadao.com.br'));
+
+  // Troca marca no Atacadão de Italac para Itambé
+  const swapRes = await app.request('/v1/match/swap-brand', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      comparisonId: data.comparisonId,
+      storeId: 'atacadao',
+      itemId: data.items[0].id,
+      skuId: 'atacadao-leite-itambe',
+    }),
+  });
+  assert.equal(swapRes.status, 200);
+  const swapped = (await swapRes.json()) as any;
+  const atacadaoAfter = swapped.stores.find((s: any) => s.storeId === 'atacadao');
+  assert.equal(atacadaoAfter.totalCents, 529 * 5);
+});
+
+test('POST /v1/webhooks/whatsapp valida HMAC X-Hub-Signature-256 e deduplica message.id', async () => {
+  const sent: Array<{ to: string; body: string }> = [];
+  const secret = 'segredo-teste-meta';
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    delayMs: 0,
+    waAppSecret: secret,
+    waSender: async (to, body) => {
+      sent.push({ to, body });
+    },
+  });
+
+  const payload = JSON.stringify({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [{ id: 'wamid.123', from: '5531999990000', type: 'text', text: { body: '30130-010' } }],
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  // Assinatura inválida deve dar 401
+  const badRes = await app.request('/v1/webhooks/whatsapp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-hub-signature-256': 'sha256=deadbeef',
+    },
+    body: payload,
+  });
+  assert.equal(badRes.status, 401);
+
+  // Assinatura válida
+  const sig = 'sha256=' + createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
+  const ok1 = await app.request('/v1/webhooks/whatsapp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': sig },
+    body: payload,
+  });
+  assert.equal(ok1.status, 200);
+
+  // Reenvio duplicado do mesmo message.id deve ser ignorado
+  const ok2 = await app.request('/v1/webhooks/whatsapp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': sig },
+    body: payload,
+  });
+  assert.equal(ok2.status, 200);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].body.includes('CEP 30130010 salvo'));
+});
+
+test('calcula economia nos itens em comum quando há cobertura parcial (ex.: 2/2 vs 1/2)', async () => {
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    delayMs: 0,
+    adapterFactory: (store) => ({
+      async getRegionId() {
+        return `reg-${store.id}`;
+      },
+      async search(query) {
+        const q = query.toLowerCase();
+        if (q.includes('leite')) {
+          const price = store.id === 'atacadao' ? 450 : 600;
+          return [
+            {
+              skuId: `${store.id}-leite`,
+              productId: 'p1',
+              sellerId: '1',
+              name: 'Leite Integral 1L',
+              brand: 'Italac',
+              unitPriceCents: price,
+              effectivePriceCents: price,
+              measurementUnit: 'un',
+              unitMultiplier: 1,
+              imageUrl: '',
+              available: true,
+            },
+          ];
+        }
+        // Apenas Super Nosso encontra banana
+        if (q.includes('banana') && store.id === 'supernosso') {
+          return [
+            {
+              skuId: 'sn-banana',
+              productId: 'p2',
+              sellerId: '1',
+              name: 'Banana Prata 1kg',
+              brand: 'SN',
+              unitPriceCents: 799,
+              effectivePriceCents: 799,
+              measurementUnit: 'kg',
+              unitMultiplier: 1,
+              imageUrl: '',
+              available: true,
+            },
+          ];
+        }
+        return [];
+      },
+      cartLink() {
+        return `${store.checkoutBaseUrl}/checkout/cart/add`;
+      },
+    }),
+  });
+
+  const res = await app.request('/v1/match', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cep: '30130-010',
+      rawText: '5 caixas de leite integral\n1kg banana prata',
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as any;
+  assert.equal(data.savingsBasis, 'common_items');
+  assert.equal(data.commonItemsCount, 1);
+  assert.equal(data.savingsCents, (600 - 450) * 5);
+  assert.equal(data.savingsPercent, 25);
+});
+
+test('em lista de 6 itens, mercado com 5/6 mais barato (R$ 106,83) fica em 1º sobre 6/6 (R$ 132,89)', async () => {
+  const namesByKey: Record<string, string> = {
+    leite: 'Leite Integral 1L',
+    arroz: 'Arroz Branco 5kg',
+    feijao: 'Feijao Carioca 1kg',
+    banana: 'Banana Prata 1kg',
+    cafe: 'Cafe 500g',
+    azeite: 'Azeite Extra Virgem 500ml',
+  };
+  const pricesSN: Record<string, number> = {
+    leite: 619,
+    arroz: 2299,
+    feijao: 799,
+    banana: 799,
+    cafe: 2599,
+    azeite: 2899,
+  };
+  const pricesAt: Record<string, number | null> = {
+    leite: 459,
+    arroz: 2490,
+    feijao: 659,
+    banana: null, // faltante
+    cafe: 1890,
+    azeite: 2690,
+  };
+
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    delayMs: 0,
+    adapterFactory: (store) => ({
+      async getRegionId() {
+        return `reg-${store.id}`;
+      },
+      async search(query) {
+        if (store.id === 'apoio') return [];
+        const q = query.toLowerCase();
+        const key = Object.keys(pricesSN).find((k) => q.includes(k));
+        if (!key) return [];
+        const price = store.id === 'atacadao' ? pricesAt[key] : pricesSN[key];
+        if (price === null || price === undefined) return [];
+        return [
+          {
+            skuId: `${store.id}-${key}`,
+            productId: `p-${key}`,
+            sellerId: '1',
+            name: namesByKey[key],
+            brand: 'Marca',
+            unitPriceCents: price,
+            effectivePriceCents: price,
+            measurementUnit: 'un',
+            unitMultiplier: 1,
+            imageUrl: '',
+            available: true,
+          },
+        ];
+      },
+      cartLink() {
+        return `${store.checkoutBaseUrl}/checkout/cart/add`;
+      },
+    }),
+  });
+
+  const res = await app.request('/v1/match', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cep: '30840-190',
+      rawText:
+        '5 caixas de leite integral\n1 arroz branco 5kg\n2 feijao carioca 1kg\n1kg banana prata\n1 cafe 500g\n1 azeite extra virgem 500ml',
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as any;
+  assert.equal(data.stores[0].storeId, 'atacadao');
+  assert.equal(data.stores[0].matchedCount, 5);
+  assert.equal(data.stores[0].totalCents, 10683);
+  assert.equal(data.stores[1].storeId, 'supernosso');
+  assert.equal(data.stores[1].totalCents, 13289);
+  assert.equal(data.savingsBasis, 'common_items');
+  assert.equal(data.commonItemsCount, 5);
+  assert.equal(data.savingsCents, 1807);
+});
+
+test('substitui automaticamente item sem estoque na simulação por alternativa disponível', async () => {
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    delayMs: 0,
+    adapterFactory: (store) => ({
+      async getRegionId() {
+        return `reg-${store.id}`;
+      },
+      async search() {
+        if (store.id !== 'apoio') return [];
+        return [
+          {
+            skuId: '15275',
+            productId: 'p1',
+            sellerId: '1',
+            name: 'Leite Longa Vida Ita Integral 1L',
+            brand: 'Ita',
+            unitPriceCents: 419,
+            effectivePriceCents: 419,
+            measurementUnit: 'un',
+            unitMultiplier: 1,
+            imageUrl: '',
+            available: true,
+          },
+          {
+            skuId: '15296',
+            productId: 'p2',
+            sellerId: '1',
+            name: 'Leite UHT Integral Itambé 1L',
+            brand: 'Itambé',
+            unitPriceCents: 599,
+            effectivePriceCents: 599,
+            measurementUnit: 'un',
+            unitMultiplier: 1,
+            imageUrl: '',
+            available: true,
+          },
+        ];
+      },
+      async simulate() {
+        return new Map([
+          ['15275', { skuId: '15275', available: false, sellingPriceCents: 0, sellerId: '1' }],
+          ['15296', { skuId: '15296', available: true, sellingPriceCents: 589, sellerId: '1' }],
+        ]);
+      },
+      cartLink(items) {
+        return (
+          `${store.checkoutBaseUrl}/checkout/cart/add?` +
+          items.map((i) => `sku=${i.skuId}&qty=${i.qty}&seller=${i.sellerId}`).join('&') +
+          `&sc=${store.salesChannel}`
+        );
+      },
+    }),
+  });
+
+  const res = await app.request('/v1/match', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cep: '30840-190',
+      rawText: '5 caixas de leite integral',
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as any;
+  const apoio = data.stores.find((s: any) => s.storeId === 'apoio');
+  assert.equal(apoio.matchedCount, 1);
+  assert.equal(apoio.matched[0].selected.skuId, '15296');
+  assert.equal(apoio.totalCents, 589 * 5);
+  assert.ok(apoio.rawCartUrl.includes('sku=15296') && apoio.rawCartUrl.endsWith('&sc=5'));
+});
+
+test('POST /v1/match/stream envia eventos SSE progress e result com comparação válida', async () => {
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    delayMs: 0,
+  });
+
+  const res = await app.request('/v1/match/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cep: '30130-010',
+      rawText: '5 caixas de leite integral',
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const sseText = await res.text();
+  assert.ok(sseText.includes('event: progress'));
+  assert.ok(sseText.includes('event: result'));
+  const resultMatch = sseText.match(/event: result\s+data: (.+)/);
+  assert.ok(resultMatch?.[1]);
+  const parsedResult = JSON.parse(resultMatch[1]) as any;
+  assert.equal(parsedResult.stores.length, 3);
+  assert.equal(parsedResult.cheapestStoreId, 'atacadao');
+});
+
+test('calcula estimatedFullCents, splitRecommendation em 2 mercados e permite selecionar suggestion', async () => {
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    delayMs: 0,
+    adapterFactory: (store) => ({
+      async getRegionId() {
+        return `reg-${store.id}`;
+      },
+      async search(query) {
+        const q = query.toLowerCase();
+        if (store.id === 'apoio') return [];
+        if (q.includes('leite')) {
+          const price = store.id === 'atacadao' ? 300 : 1100;
+          return [
+            {
+              skuId: `${store.id}-leite`,
+              productId: 'p1',
+              sellerId: '1',
+              name: 'Leite Integral 1L',
+              brand: 'Italac',
+              unitPriceCents: price,
+              effectivePriceCents: price,
+              measurementUnit: 'un',
+              unitMultiplier: 1,
+              imageUrl: '',
+              available: true,
+            },
+          ];
+        }
+        if (q.includes('cafe')) {
+          const price = store.id === 'supernosso' ? 1200 : 3500;
+          return [
+            {
+              skuId: `${store.id}-cafe`,
+              productId: 'p2',
+              sellerId: '1',
+              name: 'Cafe 500g',
+              brand: '3 Coracoes',
+              unitPriceCents: price,
+              effectivePriceCents: price,
+              measurementUnit: 'un',
+              unitMultiplier: 1,
+              imageUrl: '',
+              available: true,
+            },
+          ];
+        }
+        if (q.includes('farinha') || q.includes('amendoa')) {
+          if (store.id === 'atacadao') {
+            return [
+              {
+                skuId: 'at-farinha-sug',
+                productId: 'p3',
+                sellerId: '1',
+                name: 'Farinha Especial Mix 200g',
+                brand: 'Mix',
+                unitPriceCents: 1500,
+                effectivePriceCents: 1500,
+                measurementUnit: 'un',
+                unitMultiplier: 1,
+                imageUrl: '',
+                available: true,
+              },
+            ];
+          }
+          return [
+            {
+              skuId: 'sn-farinha',
+              productId: 'p3',
+              sellerId: '1',
+              name: 'Farinha de Amendoa Rara Gourmet 200g',
+              brand: 'Native',
+              unitPriceCents: 2000,
+              effectivePriceCents: 2000,
+              measurementUnit: 'un',
+              unitMultiplier: 1,
+              imageUrl: '',
+              available: true,
+            },
+          ];
+        }
+        return [];
+      },
+      cartLink(items) {
+        return (
+          `${store.checkoutBaseUrl}/checkout/cart/add?` +
+          items.map((i) => `sku=${i.skuId}&qty=${i.qty}&seller=${i.sellerId}`).join('&') +
+          `&sc=${store.salesChannel}`
+        );
+      },
+    }),
+  });
+
+  const res = await app.request('/v1/match', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cep: '30130-010',
+      rawText: '5 caixas de leite integral\n2 cafe 500g\nfarinha de amendoa rara gourmet',
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as any;
+  const at = data.stores.find((s: any) => s.storeId === 'atacadao');
+  assert.equal(at.matchedCount, 2);
+  assert.equal(at.missingEstimatedCents, 2000);
+  assert.equal(at.missingFallbackStoreName, 'Super Nosso');
+  assert.equal(at.estimatedFullCents, at.totalCents + 2000);
+
+  assert.ok(data.splitRecommendation);
+  assert.equal(data.splitRecommendation.coveredCount, 3);
+  assert.equal(data.splitRecommendation.legs.length, 2);
+  assert.ok(data.splitRecommendation.netSavingsWithShippingCents > 0);
+  assert.equal(data.splitRecommendation.worthIt, true);
+
+  // Seleciona manualmente a suggestion no Atacadão
+  const missingItem = data.items[2];
+  const swapRes = await app.request('/v1/match/swap-brand', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      comparisonId: data.comparisonId,
+      storeId: 'atacadao',
+      itemId: missingItem.id,
+      skuId: 'at-farinha-sug',
+    }),
+  });
+  assert.equal(swapRes.status, 200);
+  const swapped = (await swapRes.json()) as any;
+  const atAfter = swapped.stores.find((s: any) => s.storeId === 'atacadao');
+  assert.equal(atAfter.matchedCount, 3);
+  assert.equal(atAfter.missingEstimatedCents, 0);
+});
+
+test('POST /v1/match/search-brand encontra Café 3 Corações sob demanda e permite troca de marca', async () => {
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    delayMs: 0,
+    adapterFactory: (store) => ({
+      async getRegionId() {
+        return `reg-${store.id}`;
+      },
+      async search(query) {
+        const q = query.toLowerCase();
+        if (q.includes('3 corac') || q.includes('3 coraç')) {
+          return [
+            {
+              skuId: `${store.id}-3c`,
+              productId: 'p-3c',
+              sellerId: '1',
+              name: 'Café Torrado e Moído Tradicional 3 Corações 500g',
+              brand: '3 Corações',
+              unitPriceCents: 2690,
+              effectivePriceCents: 2690,
+              measurementUnit: 'un',
+              unitMultiplier: 1,
+              imageUrl: '',
+              available: true,
+            },
+          ];
+        }
+        if (q.includes('cafe')) {
+          return [
+            {
+              skuId: `${store.id}-uniao`,
+              productId: 'p-uniao',
+              sellerId: '1',
+              name: 'Café Torrado e Moído União 500g',
+              brand: 'União',
+              unitPriceCents: 1790,
+              effectivePriceCents: 1790,
+              measurementUnit: 'un',
+              unitMultiplier: 1,
+              imageUrl: '',
+              available: true,
+            },
+          ];
+        }
+        return [];
+      },
+      cartLink(items) {
+        return `${store.checkoutBaseUrl}/checkout/cart/add?items=${items.length}`;
+      },
+    }),
+  });
+
+  const matchRes = await app.request('/v1/match', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cestavoa-client': 'brand-user' },
+    body: JSON.stringify({ cep: '30130-010', rawText: '1 cafe 500g' }),
+  });
+  assert.equal(matchRes.status, 200);
+  const comp = (await matchRes.json()) as any;
+  const itemId = comp.items[0].id;
+
+  const searchRes = await app.request('/v1/match/search-brand', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      comparisonId: comp.comparisonId,
+      storeId: 'supernosso',
+      itemId,
+      query: '3 corações',
+    }),
+  });
+  assert.equal(searchRes.status, 200);
+  const searchData = (await searchRes.json()) as any;
+  assert.ok(searchData.candidates.some((c: any) => c.skuId === 'supernosso-3c'));
+
+  const swapRes = await app.request('/v1/match/swap-brand', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      comparisonId: comp.comparisonId,
+      storeId: 'supernosso',
+      itemId,
+      skuId: 'supernosso-3c',
+    }),
+  });
+  assert.equal(swapRes.status, 200);
+  const swapped = (await swapRes.json()) as any;
+  const sn = swapped.stores.find((s: any) => s.storeId === 'supernosso');
+  assert.equal(sn.matched[0].selected.skuId, 'supernosso-3c');
+});
+
+test('Fase C: plano gratuito permite 10 itens e 2 comparações/mês, bloqueia 3ª ou >10 itens e libera após trial 7 dias', async () => {
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    delayMs: 0,
+  });
+
+  const clientHeaders = {
+    'Content-Type': 'application/json',
+    'x-cestavoa-client': 'quota-client-1',
+    'x-forwarded-for': '177.10.20.30',
+  };
+
+  // Lista com 11 itens no gratuito -> 402 ITEM_LIMIT (sem consumir cota mensal)
+  const elevenItems = Array.from({ length: 11 }, (_, i) => `1 cafe ${i + 1} 500g`).join('\n');
+  const blockedItemsRes = await app.request('/v1/match', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({ cep: '30130-010', rawText: elevenItems }),
+  });
+  assert.equal(blockedItemsRes.status, 402);
+  const blockedItemsBody = (await blockedItemsRes.json()) as any;
+  assert.equal(blockedItemsBody.code, 'QUOTA_EXCEEDED');
+  assert.equal(blockedItemsBody.reason, 'ITEM_LIMIT');
+
+  // 1ª comparação válida no mês
+  const r1 = await app.request('/v1/match', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({ cep: '30130-010', rawText: '5 caixas de leite integral' }),
+  });
+  assert.equal(r1.status, 200);
+  const d1 = (await r1.json()) as any;
+  assert.equal(d1.accountStatus.comparisonsUsedThisMonth, 1);
+
+  // Troca de marca NÃO consome cota
+  const sn = d1.stores.find((s: any) => s.storeId === 'supernosso');
+  if (sn?.matched?.[0]?.alternatives?.[0]) {
+    const swapRes = await app.request('/v1/match/swap-brand', {
+      method: 'POST',
+      headers: clientHeaders,
+      body: JSON.stringify({
+        comparisonId: d1.comparisonId,
+        storeId: 'supernosso',
+        itemId: sn.matched[0].item.id,
+        skuId: sn.matched[0].alternatives[0].skuId,
+      }),
+    });
+    assert.equal(swapRes.status, 200);
+  }
+
+  // 2ª comparação válida no mês (mesmo trocando clientId no mesmo IP, continua protegido!)
+  const r2 = await app.request('/v1/match', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-cestavoa-client': 'quota-client-incognito',
+      'x-forwarded-for': '177.10.20.30',
+    },
+    body: JSON.stringify({ cep: '30130-010', rawText: '1 cafe 500g' }),
+  });
+  assert.equal(r2.status, 200);
+
+  // 3ª comparação no mesmo mês/IP -> 402 MONTHLY_LIMIT
+  const r3 = await app.request('/v1/match', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-cestavoa-client': 'quota-client-incognito-2',
+      'x-forwarded-for': '177.10.20.30',
+    },
+    body: JSON.stringify({ cep: '30130-010', rawText: '1 arroz branco 5kg' }),
+  });
+  assert.equal(r3.status, 402);
+  const d3 = (await r3.json()) as any;
+  assert.equal(d3.reason, 'MONTHLY_LIMIT');
+
+  // Ativa 7 dias grátis com e-mail -> libera 11+ itens e comparações ilimitadas
+  const trialRes = await app.request('/v1/account/trial', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({ email: 'maria@bh.com.br' }),
+  });
+  assert.equal(trialRes.status, 200);
+  const trialBody = (await trialRes.json()) as any;
+  assert.equal(trialBody.alreadyUsed, false);
+  assert.equal(trialBody.status.plan, 'trial');
+  assert.equal(trialBody.status.hasFullAccess, true);
+
+  // Tentar reativar trial no mesmo e-mail -> alreadyUsed: true
+  const trialAgain = await app.request('/v1/account/trial', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({ email: 'maria@bh.com.br' }),
+  });
+  assert.equal(trialAgain.status, 200);
+  assert.equal(((await trialAgain.json()) as any).alreadyUsed, true);
+
+  // Lista com 11 itens agora passa com o trial ativo
+  const unlockedRes = await app.request('/v1/match', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-cestavoa-client': 'quota-client-1',
+      'x-cestavoa-email': 'maria@bh.com.br',
+      'x-forwarded-for': '177.10.20.30',
+    },
+    body: JSON.stringify({ cep: '30130-010', rawText: elevenItems }),
+  });
+  assert.equal(unlockedRes.status, 200);
+
+  // Registra intenção de upgrade (Pro / Pix)
+  const intentRes = await app.request('/v1/account/upgrade-intent', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-cestavoa-email': 'maria@bh.com.br',
+    },
+    body: JSON.stringify({ planChoice: 'pix_single', estimatedSavingsCents: 4500 }),
+  });
+  assert.equal(intentRes.status, 200);
+  assert.equal(((await intentRes.json()) as any).ok, true);
+});

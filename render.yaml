@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: cestavoa-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile.api
+    plan: starter
+    region: ohio
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 3001
+      - key: PUBLIC_BASE_URL
+        value: https://api.cestavoa.com.br
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false

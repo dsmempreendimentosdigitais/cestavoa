@@ -1,0 +1,23 @@
+{
+  "name": "cestavoa",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:packages": "npm run build --workspace=@cestavoa/shared && npm run build --workspace=@cestavoa/parser --workspace=@cestavoa/adapters --workspace=@cestavoa/matching",
+    "build": "npm run build:packages && npm run build --workspace=@cestavoa/api --workspace=@cestavoa/workers --workspace=@cestavoa/web",
+    "test": "npm run build:packages && npm run test --workspace=@cestavoa/parser --workspace=@cestavoa/adapters --workspace=@cestavoa/matching --workspace=@cestavoa/api",
+    "typecheck": "npm run build:packages && npm run typecheck --workspace=@cestavoa/api --workspace=@cestavoa/workers --workspace=@cestavoa/web",
+    "dev:api": "npm run dev --workspace=@cestavoa/api",
+    "dev:web": "npm run dev --workspace=@cestavoa/web"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "turbo": "^2.3.0",
+    "typescript": "^5.7.0"
+  }
+}

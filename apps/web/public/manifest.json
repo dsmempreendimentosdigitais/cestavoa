@@ -1,0 +1,10 @@
+{
+  "name": "cestavoa — Comparador de Mercado BH",
+  "short_name": "cestavoa",
+  "description": "Do cardápio ao carrinho, no mercado mais barato de BH, em 60 segundos.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F4",
+  "theme_color": "#15803D",
+  "icons": []
+}

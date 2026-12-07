@@ -1,0 +1,769 @@
+================================================================================
+                    cestavoa — PROJETO COMPLETO
+        "Do cardápio ao carrinho, no mercado mais barato, em 60 segundos."
+                 Versão 1.1 (Revisada e Validada) — Dezembro/2026
+================================================================================
+
+SUMÁRIO
+ 1. Visão e problema
+ 2. Análise de mercado e concorrência
+ 3. Análise crítica (visão investidor)
+ 4. Produto ideal
+ 5. Escopo por versão
+ 6. Arquitetura técnica
+ 7. Estrutura do repositório
+ 8. Modelo de dados
+ 9. Endpoints
+10. Tratamento de marcas
+11. Marca, marketing e Go-to-Market
+12. Monetização
+13. Equipe e custos
+14. Cronograma (16 semanas)
+15. Métricas
+16. Riscos
+17. Jurídico
+18. FASE 0 — Kit de validação manual
+19. FASE 1 — MVP técnico (código)
+20. Próximos passos
+
+================================================================================
+1. VISÃO E PROBLEMA
+================================================================================
+Montar a compra de mercado online leva de 30 a 45 minutos: são 30 a 60 itens,
+buscados um a um. Além disso, o cliente não sabe em qual mercado a cesta
+inteira sai mais barata.
+
+A dor completa tem 5 etapas:
+ 1. Decidir o que comer     -> Cardápio por IA
+ 2. Fazer a lista           -> Consolidação automática de quantidades
+ 3. Escolher onde comprar   -> Comparador de cesta
+ 4. Montar o carrinho       -> Link de carrinho pronto
+ 5. Repetir toda semana     -> Compra recorrente em 1 toque
+
+Público inicial: casais e famílias de BH e região (25 a 45 anos) que já
+compram mercado online.
+Mercados no lançamento (MVP — 3 redes VTEX / 2 grupos):
+ - Apoio Entrega (www.apoioentrega.com — Grupo Super Nosso)
+ - Super Nosso (www.supernosso.com — Grupo Super Nosso)
+ - Atacadão (www.atacadao.com.br, checkout secure.atacadao.com.br — Grupo
+   Carrefour Brasil; atende CPF e CNPJ em BH via Pampulha e Contagem BR-40)
+Mercados na v2 (VipCommerce — 5 redes no total): Verdemar
+(www.verdemaratevoce.com.br) e Villefort Entrega
+(www.villefortentrega.com.br), ambos independentes do Grupo Super Nosso —
+o Villefort adiciona um segundo atacarejo forte em BH e RMBH.
+Fora do modelo de carrinho web (validado): Supermercados BH e Mart Minas
+não possuem e-commerce próprio com entrega a domicílio (operam apenas com
+lojas físicas, encartes/apps de fidelidade como Meu BH e Mart Mais, e
+entregas pontuais via terceiros como iFood).
+
+================================================================================
+2. ANÁLISE DE MERCADO E CONCORRÊNCIA
+================================================================================
+- Nenhum grande supermercado brasileiro oferece API pública de carrinho.
+- Super Nosso, Apoio Entrega e Atacadão usam VTEX, com diferenças técnicas
+  validadas ao vivo:
+  * Super Nosso: intelligent-search (200) e catalog_system (206);
+    /checkout/cart/add (302 -> /checkout/#/cart).
+  * Apoio Entrega: intelligent-search retorna 404; exige catalog_system
+    com O=OrderByScoreDESC (206) e salesChannel sc=5 (sc=1 retorna sem
+    estoque); /checkout/cart/add (302).
+  * Atacadão (VTEX FastStore): regions (sc=1, BH -> 200, Pampulha e
+    Contagem BR-40) e intelligent-search com regionId (200);
+    /checkout/cart/add dá 404 em www.atacadao.com.br, mas funciona com
+    302 -> /checkout/#/cart em https://secure.atacadao.com.br.
+  Um único VtexAdapter (com searchMode + checkoutBaseUrl) atende os três.
+- Verdemar e Villefort Entrega usam VipCommerce, plataforma presente em
+  mais de 300 redes regionais: um único adapter VipCommerce libera os dois.
+- Concorrentes e referências:
+  * Konomia (BR, konomia.com.br — grupo Passagens Imperdíveis): concorrente
+    direto mais próximo e já atende BH (Super Nosso, Verdemar, Apoio
+    Entrega, Atacadão, Villefort, Carrefour); calcula frete/pedido mínimo
+    e divisão de carrinho, mas exige extensão Chrome no desktop e tem
+    baixa presença em redes sociais.
+  * BoasOfertas (BR, boasofertas.com.br): comparador web gratuito por CEP
+    (compara por R$/kg e R$/L e adiciona ao carrinho no site da loja),
+    focado mais em SP/redes nacionais, sem WhatsApp nem presença ativa em
+    redes sociais.
+  * iSave: citado em resumos de IA, mas sem tração ou presença relevante
+    no varejo de supermercados no Brasil.
+  * SuperPreço (BR): comparador com extensão que preenche carrinho.
+  * Grocery to Cart (Amazon) e Batch (Austrália/Nova Zelândia): validam o
+    modelo, mas são nichados.
+  * Listonic, Bring!, Mercadio: só organizam a lista, não montam carrinho.
+  * Google/IA + Carrefour: integração nativa citada (confirmar a notícia
+    antes de usar como premissa). As Big Techs focam nas redes nacionais.
+- Oportunidade: as redes regionais, que não têm integração com IA.
+
+================================================================================
+3. ANÁLISE CRÍTICA (VISÃO INVESTIDOR)
+================================================================================
+Pontos fortes:
+ - Dor real e semanal.
+ - Viral local (comparação de preços gera debate nos comentários).
+
+Riscos:
+ - Uma extensão só funciona no desktop, e a maioria compra pelo celular.
+ - Concentração parcial no MVP: Apoio Entrega e Super Nosso pertencem ao
+   mesmo grupo (Grupo Super Nosso); sem um concorrente direto, um bloqueio
+   derrubaria todo o MVP.
+ - Mercado pequeno se for só B2C com assinatura em BH.
+ - Big Techs entrando com agentes de compra.
+ - Dependência das plataformas dos mercados (bloqueio, mudanças de API).
+ - Código fácil de copiar.
+
+Correções adotadas:
+ - Celular primeiro: WhatsApp + PWA + link de carrinho VTEX.
+ - Atacadão (Grupo Carrefour Brasil) já no MVP garante 2 grupos
+   independentes desde o dia 1; VipCommerce (Verdemar + Villefort Entrega)
+   amplia para 4 grupos na v2.
+ - Economia como argumento principal; a dor de tempo vem em segundo.
+ - Receitas: afiliados, marcas patrocinadas e dados B2B, além da
+   assinatura.
+ - Proteção contra cópia: catálogo canônico, histórico de preços,
+   preferências do usuário e audiência local.
+
+Notas:
+ - Dor 7/10
+ - Disposição a pagar (assinatura B2C) 3/10
+ - Mercado (só extensão) 3/10
+ - Proteção contra cópia 2/10
+ - Potencial com o modelo revisto 7/10
+
+================================================================================
+4. PRODUTO IDEAL
+================================================================================
+Fluxo no WhatsApp:
+ 1. Usuário envia a lista (texto, áudio, foto) ou pede um cardápio.
+ 2. Bot responde, por exemplo:
+    "32/32 itens | Apoio R$387 | Super Nosso R$441 | Verdemar R$468
+     Economia R$54 -> cestavoa.com.br/r/abc123
+     (Preços consultados às 10:42; frete e pedido mínimo confirmados no checkout)"
+ 3. O link curto redireciona (302) e abre o carrinho já preenchido.
+ 4. No domingo (apenas usuários ativos/Pro, via template aprovado):
+    "Repetir a compra? Hoje o mais barato é X."
+
+Restrições de UI do WhatsApp Cloud API:
+ - Reply Buttons aceitam no máximo 3 botões (até 20 caracteres cada).
+ - List Messages aceitam até 10 opções: usar List Message (ou link curto de
+   revisão rápida) para o fluxo "Trocar marca".
+
+Funcionalidades-chave:
+ - Entrada em qualquer formato (texto, áudio, foto, print)
+ - Marcas inteligentes com memória de preferência
+ - Correção de unidades (12 bananas -> kg; 500 g -> bandeja)
+ - Substituição automática quando falta estoque
+ - Divisão entre mercados (Pro)
+ - Controle de orçamento ("tenho R$300")
+ - Lista compartilhada da casa
+ - Onboarding com CEP (preço e estoque variam por loja)
+ - Botão "item errado?" para feedback
+ - Indicação: 1 amigo = 1 mês Pro
+ - Painel de saúde dos adapters
+
+================================================================================
+5. ESCOPO POR VERSÃO
+================================================================================
+MVP:
+ - Entrada por texto
+ - Matching + troca de marca + memória
+ - Comparador com 3 mercados (Apoio Entrega, Super Nosso e Atacadão)
+ - Link de carrinho
+
+v2:
+ - Áudio/foto
+ - Cardápio IA
+ - Verdemar (3+ mercados)
+ - Compra recorrente
+ - Lista compartilhada
+
+v3:
+ - Orçamento e divisão entre mercados
+ - Alertas de preço
+ - Extensão Chrome/Firefox (WXT)
+
+================================================================================
+6. ARQUITETURA TÉCNICA
+================================================================================
+Canais: WhatsApp Cloud API | PWA (Next.js) | Extensão (WXT, Manifest V3)
+                     |
+API (Hono + TypeScript) - Auth (Supabase) - Billing (Mercado Pago/Stripe)
+  - Parser (regex + LLM fallback; Whisper p/ áudio; visão p/ foto)
+  - Matching (pgvector + regras + preferências)
+  - Comparador / Otimizador de orçamento
+  - Gerador de carrinho (URL VTEX / injetor via extensão)
+                     |
+Workers (BullMQ / Cloudflare Queues):
+  - Indexador noturno de catálogo por mercado/CEP
+  - Histórico de preços
+  - Health-check dos adapters (a cada 1 h)
+                     |
+Dados: Postgres (Supabase) + pgvector | Redis (Upstash) | Sentry/Axiom
+
+Regras de engenharia:
+ - Lógica no backend; a extensão fica "burra" (atualização sem depender
+   da Chrome Web Store).
+ - Cache Redis de 4 h por loja/região/termo.
+ - Requisições sequenciais com 250 a 400 ms de intervalo (evita bloqueio
+   por WAF).
+ - Preços sempre em centavos (inteiros).
+ - Hortifrúti/pesáveis: considerar measurementUnit e unitMultiplier (ex.:
+   Apoio "Banana Prata 800g" usa unitMultiplier: 0.8) no preço efetivo da
+   embalagem, com validação opcional via orderForms/simulation.
+ - Metadados por loja: search_mode, min_order_cents e shipping_note.
+ - Redirector de link curto (GET /r/:code -> HTTP 302 para URL VTEX
+   /checkout/cart/add?...) para UX limpa no WhatsApp e medição de cliques.
+ - Segurança do webhook WhatsApp: validar HMAC (X-Hub-Signature-256) e
+   deduplicar eventos por message.id.
+ - Catálogo canônico: o mesmo produto ligado entre os mercados.
+
+================================================================================
+7. ESTRUTURA DO REPOSITÓRIO
+================================================================================
+cestavoa/
+├── apps/
+│   ├── api/            Hono: rotas e serviços
+│   ├── web/            PWA Next.js + landing page
+│   ├── whatsapp-bot/   Webhook WhatsApp
+│   ├── workers/        Indexador, preços, health-check
+│   └── extension/      WXT (v3)
+├── packages/
+│   ├── shared/         Tipos e contratos
+│   ├── adapters/       vtex/, vipcommerce/
+│   ├── matching/       Embeddings + regras
+│   └── parser/
+├── infra/              Docker, migrations
+└── docs/               ADRs, playbooks
+
+================================================================================
+8. MODELO DE DADOS
+================================================================================
+users(id, phone, email, cep, plan, created_at)
+stores(id, name, platform, base_url, checkout_base_url, sales_channel,
+       search_mode, min_order_cents, shipping_note, active)
+canonical_products(id, name, category, unit, size, embedding vector)
+store_products(id, store_id, canonical_id, sku_id, seller_id, brand,
+               price_cents, available, updated_at)
+price_history(store_product_id, price_cents, captured_at)
+lists(id, user_id, name, is_recurring, recur_day)
+list_items(id, list_id, raw_text, qty, canonical_id, preferred_brand)
+user_brand_prefs(user_id, term, brand)
+match_feedback(id, user_id, raw_text, store_id, wrong_sku, correct_sku)
+comparisons(id, user_id, cep, raw_text, result_json, created_at)
+cart_links(code, comparison_id, store_id, target_url, clicks, created_at)
+processed_webhook_messages(message_id, received_at)
+subscriptions(user_id, provider, status, renews_at)
+referrals(referrer_id, referred_id, rewarded)
+
+================================================================================
+9. ENDPOINTS
+================================================================================
+POST     /v1/lists/parse         Texto/áudio/foto -> itens
+POST     /v1/match               Itens + CEP -> comparação
+POST     /v1/cart/link           Gera URL curta / URL do carrinho
+GET      /r/:code                Redireciona 302 para o carrinho VTEX (+clique)
+GET/POST /v1/lists               Salvar e repetir listas
+POST     /v1/feedback            Correção de item
+POST     /v1/webhooks/whatsapp   Mensagens do bot (com validação HMAC)
+POST     /v1/webhooks/billing    Ativação do Pro
+
+================================================================================
+10. TRATAMENTO DE MARCAS (EX.: "5 CAIXAS DE LEITE")
+================================================================================
+1. Seleção otimista: o sistema pré-seleciona o melhor candidato (relevância
+   + disponibilidade + preço), sem fazer perguntas.
+2. "Trocar marca": mostra de 4 a 6 alternativas de marcas diferentes, já
+   carregadas em memória (troca instantânea). No WhatsApp, usar List Message
+   (suporta até 10 opções; nunca Reply Buttons, limitados a 3).
+   Opção extra: "Aplicar esta marca nos outros mercados".
+3. Memória de preferência: o sistema salva termo -> marca (ex.: leite ->
+   Piracanjuba) e aplica na próxima vez.
+4. Termos genéricos ou de baixa confiança: o item é marcado com "Confira".
+5. Fardos, kits e atacado são penalizados (fardo, fdo, caixa com, cx c/,
+   atacado, display, kit, pack, c/ 12, 12x), salvo quando pedidos na query.
+6. Modificadores/derivados não pedidos na query são penalizados (condensado,
+   em pó, creme, doce, zero lactose, diet, light, orgânico, achocolatado,
+   infantil) — evita que "leite integral" case com leite condensado ou em pó.
+7. Normalização de peso/embalagem: considerar unitMultiplier e comparar
+   tamanhos equivalentes (ex.: banana 800 g vs. 1 kg).
+
+================================================================================
+11. MARCA, MARKETING E GO-TO-MARKET
+================================================================================
+Nome: cestavoa (verificar INPI e domínio .com.br)
+Alternativas: ListaVoa, MercadoExpress
+Tagline: "Sua compra da semana pronta em 60 segundos, no mercado mais
+barato."
+
+Conteúdo-âncora: perfil "Cesta BH" com o ranking semanal "A mesma cesta em
+3 mercados de BH".
+
+Canais:
+ - TikTok/Reels: 3 vídeos por semana, com gancho local
+   ("Se você mora em BH...")
+ - Grupos de condomínio e bairro (Buritis, Savassi, Castelo, Lourdes,
+   Pampulha, Nova Lima)
+ - Micro-influenciadores de nutrição, maternidade e organização
+   (5 a 30 mil seguidores) com 30% de comissão
+ - Programa de indicação
+ - Tráfego pago só com retenção >= 25%, em raio de BH, Nova Lima,
+   Contagem e Betim
+
+Fases:
+ 1) Beta com 20 a 30 pessoas
+ 2) Comunidades e influenciadores
+ 3) Tráfego pago
+
+================================================================================
+12. MONETIZAÇÃO
+================================================================================
+Trial (acesso total): 7 dias grátis com todos os recursos liberados
+Grátis (sempre):     comparação + link de carrinho (até 10 itens por lista e até 2 comparações por mês)
+Pro:                 R$9,90/mês ou R$79/ano (listas ilimitadas, troca de
+                     marca, divisão entre 2 mercados, histórico, alertas)
+Avulso (Pix):        R$2,90 por compra (libera uma lista grande sem assinar)
+Família (2 contas):  R$14,90/mês
+Afiliados:           a partir do mês 3
+Marcas patrocinadas: com mais de 5 mil usuários (destaque no
+                     "Trocar marca")
+Dados B2B de preços: com mais de 6 meses de histórico
+
+Nota: em R$5,90 as taxas consomem a margem, por isso R$9,90 é o mínimo.
+
+================================================================================
+13. EQUIPE E CUSTOS
+================================================================================
+Equipe:
+ - Você (produto e back-end)
+ - Freelancer front-end (opcional)
+ - Criador de conteúdo local (permuta ou comissão)
+
+Custo mensal do MVP:
+ - Supabase + Upstash + hospedagem   R$0 a 150
+ - LLM/embeddings                    R$50 a 200
+ - WhatsApp Cloud API                R$0 a 150
+ - Domínio/e-mail                    ~R$20
+ TOTAL                               ~R$100 a 500/mês
+
+Nota WhatsApp Cloud API: a Meta cobra por mensagem entregue (1.000 msgs de
+serviço grátis/mês na janela de 24 h; excedente ~R$0,035/msg no BR).
+Templates proativos fora da janela de 24 h (ex.: lembrete de domingo)
+custam ~R$0,32/msg em Marketing — enviar recorrência proativa apenas para
+usuários ativos/Pro.
+
+================================================================================
+14. CRONOGRAMA (16 SEMANAS)
+================================================================================
+Sem 1-2   Validação manual (WhatsApp + planilha)
+          Critério: 30 usuários e 30% voltam
+Sem 3-6   MVP: Bot + VTEX (Apoio/Super Nosso) + link
+          Critério: matching >= 90%
+Sem 7-10  Comparador: Verdemar, catálogo canônico, PWA
+          Critério: 500 usuários ativos
+Sem 11-14 Retenção: recorrência, Pro, indicação
+          Critério: >= 4% pagantes
+Sem 15-16 Escala: extensão, novas redes VTEX
+          Critério: custo de aquisição < 3x a mensalidade
+
+================================================================================
+15. MÉTRICAS (PAINEL SEMANAL)
+================================================================================
+- Usuários ativos por semana; retenção na 1ª e na 4ª semana (meta >= 25%)
+- Tempo da lista ao carrinho: < 60 s
+- Precisão do matching: >= 95%; % de itens corrigidos
+- Economia média exibida: > R$30
+- Conversão para o Pro, cancelamentos, custo de aquisição e valor total
+  por cliente
+
+================================================================================
+16. RISCOS E RESPOSTAS
+================================================================================
+Concentração parcial no Grupo Super Nosso (MVP):
+  Atacadão já entra no MVP (2 grupos independentes no dia 1), e o adapter
+  VipCommerce (Verdemar + Villefort Entrega) amplia para 4 grupos na v2.
+Mercado bloqueia o acesso:
+  cache, ritmo baixo de requisições, vários mercados ativos, buscar
+  parceria.
+Divergência de preço/frete no checkout:
+  exibir horário da cotação, frete estimado e pedido mínimo antes do clique.
+Big Techs entram no regional:
+  audiência local + catálogo canônico; posicionar-se como parceiro.
+Erros de matching:
+  feedback por item + revisão antes de montar o carrinho.
+Pouca gente pagando:
+  afiliados e marcas como receita principal.
+Cópia:
+  dados, audiência e velocidade de execução.
+
+================================================================================
+17. JURÍDICO
+================================================================================
+- Abrir CNPJ (ME/Simples) antes de cobrar
+- Termos de uso + política de privacidade (LGPD), com o mínimo de dados
+- Conformidade CDC: exibir data/hora da cotação e aviso claro de que preços,
+  estoque, frete e pedido mínimo finais são confirmados no checkout do mercado
+- Nunca pedir a senha do mercado
+- Registrar a marca no INPI
+- Revisar os termos de uso de cada mercado; scraping moderado e com cache
+
+================================================================================
+18. FASE 0 — KIT DE VALIDAÇÃO MANUAL (2 SEMANAS)
+================================================================================
+PREPARAÇÃO (Dia 0):
+ - WhatsApp Business "cestavoa" com respostas rápidas
+ - Planilha Google Sheets
+ - Formulário: nome, CEP, mercado habitual, gasto/semana, celular ou PC
+ - Lista de 50 contatos em BH
+
+MENSAGENS:
+
+[Convite]
+Oi! Estou testando um serviço gratuito em BH: você me manda sua lista de
+compras e eu te devolvo em qual mercado ela sai mais barata (Apoio, Super
+Nosso ou Verdemar), com o carrinho já montado. Quer testar esta semana?
+
+[Boas-vindas]
+Me manda: 1) seu CEP  2) sua lista  3) marcas preferidas.
+Respondo em até 2 h.
+
+[Resultado]
+Sua lista: {N} itens
+1º Apoio: R${X} | 2º Super Nosso: R${Y} | 3º Verdemar: R${Z}
+Economia: R${Y-X}
+Carrinho pronto: {link}
+Não achei: {itens}
+
+[24 h depois]
+Conseguiu finalizar? De 0 a 10, quanto ajudou? O que melhorar?
+
+[Domingo]
+Quer repetir a compra da semana passada com os preços de hoje?
+
+[Teste de preço, fim da semana 2]
+Se virasse app com recorrência e alertas, você pagaria R$9,90/mês?
+(Sim/Talvez/Não)
+
+PLANILHA:
+ Aba Usuários:
+   ID | Nome | CEP | Mercado | Gasto/sem | Canal | Origem | Data
+ Aba Pedidos:
+   ID | Usuário | Data | Nº itens | Apoio | SuperNosso | Verdemar |
+   Mais barato | Economia | Tempo(min) | Finalizou | Nota
+ Aba Itens problemáticos:
+   Texto | Mercado | Produto escolhido | Correto? | Obs
+ Aba Painel:
+   Economia média:  =MÉDIA(Pedidos!I:I)
+   Nota média:      =MÉDIA(Pedidos!L:L)
+   Conversão:       =CONT.SE(Finalizou;"Sim")/CONT.VALORES(Finalizou)
+   Taxa de retorno: usuários com 2+ pedidos / total de usuários
+
+LINK DO CARRINHO MANUAL (VTEX):
+ 1. F12 > Network (ou código-fonte): procurar "itemId" (skuId)
+ 2. Montar o link:
+    https://www.apoioentrega.com/checkout/cart/add?sku=111&qty=2&seller=1
+    &sku=222&qty=1&seller=1&sc=5
+ 3. Testar em aba anônima
+ 4. Verdemar: enviar só a comparação se não houver link por URL
+
+ROTEIROS DE VÍDEO (até 30 s):
+ V1 Comparação: "Mesma lista, 3 mercados de BH. A diferença me assustou."
+    -> totais -> CTA WhatsApp
+ V2 Velocidade: "40 min montando carrinho? Olha isso."
+    -> cronômetro -> link na bio
+ V3 Cardápio:   "Cardápio saudável da semana p/ 2 por R${X}."
+    -> receitas + cesta -> "Comenta EU"
+
+AGENDA:
+ Dia 1      preparação + convite para 50 contatos
+ Dias 2-3   10 usuários + vídeo 1
+ Dias 4-5   20 usuários + vídeo 2
+ Dias 6-7   1º domingo de recorrência
+ Dias 8-10  30 usuários + vídeo 3 + grupos de condomínio
+ Dias 11-13 2º domingo + teste de preço
+ Dia 14     análise e decisão
+
+CRITÉRIOS (Dia 14):
+                     AVANÇAR    AJUSTAR    MUDAR O RUMO
+ Usuários            >=30       15-29      <15
+ Voltaram na sem 2   >=30%      15-29%     <15%
+ Economia média      >=R$30     R$15-29    <R$15
+ Nota média          >=8        6-7        <6
+ "Sim" a R$9,90      >=10%      5-9%       <5%
+
+================================================================================
+19. FASE 1 — MVP TÉCNICO (SEMANAS 3 A 6)
+================================================================================
+Escopo: WhatsApp (texto) + Apoio + Super Nosso + Atacadão (VTEX).
+Fluxo: CEP -> lista -> comparação -> link -> feedback.
+
+Sprints:
+ Sem 3  monorepo, banco, adapter VTEX, parser
+ Sem 4  matching, preferências, link
+ Sem 5  bot WhatsApp + onboarding com CEP
+ Sem 6  feedback, logs, health-check, beta
+
+--- SETUP ---
+corepack enable && corepack prepare pnpm@latest --activate
+mkdir cestavoa && cd cestavoa
+pnpm init && pnpm add -D typescript turbo
+mkdir -p apps/{api,workers} packages/{shared,adapters,parser,matching}
+cd apps/api && pnpm add hono @hono/node-server @supabase/supabase-js zod ioredis
+
+--- MIGRATION ---
+create extension if not exists vector;
+create table users (
+  id uuid primary key default gen_random_uuid(),
+  phone text unique not null, cep text, plan text default 'free',
+  created_at timestamptz default now());
+create table stores (
+  id text primary key, name text not null, platform text not null,
+  base_url text not null, checkout_base_url text,
+  sales_channel text default '1',
+  search_mode text not null default 'catalog-system',
+  min_order_cents int not null default 0,
+  shipping_note text,
+  active boolean default true);
+create table user_brand_prefs (
+  user_id uuid references users(id), term text, brand text,
+  primary key (user_id, term));
+create table match_feedback (
+  id bigserial primary key, user_id uuid references users(id),
+  raw_text text, store_id text, wrong_sku text, correct_sku text,
+  created_at timestamptz default now());
+create table comparisons (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references users(id), cep text not null,
+  raw_text text not null, result_json jsonb not null,
+  created_at timestamptz default now());
+create table cart_links (
+  code text primary key,
+  comparison_id uuid references comparisons(id) on delete cascade,
+  store_id text references stores(id),
+  target_url text not null, clicks int not null default 0,
+  created_at timestamptz default now());
+create table processed_webhook_messages (
+  message_id text primary key,
+  received_at timestamptz default now());
+insert into stores
+  (id, name, platform, base_url, checkout_base_url, sales_channel, search_mode, min_order_cents, shipping_note, active)
+values
+  ('apoio','Apoio Entrega','vtex','https://www.apoioentrega.com',null,'5','catalog-system',0,'Frete e pedido mínimo confirmados no checkout',true),
+  ('supernosso','Super Nosso','vtex','https://www.supernosso.com',null,'1','intelligent-search',0,'Frete e pedido mínimo confirmados no checkout',true),
+  ('atacadao','Atacadão','vtex','https://www.atacadao.com.br','https://secure.atacadao.com.br','1','intelligent-search',0,'Atende CPF/CNPJ em BH; frete e pedido mínimo confirmados no checkout',true);
+
+--- TIPOS (packages/shared/types.ts) ---
+export type StoreId = 'apoio' | 'supernosso' | 'atacadao' | 'verdemar' | 'villefort';
+export type SearchMode = 'intelligent-search' | 'catalog-system';
+export interface ParsedListItem { id: string; rawText: string;
+  quantity: number; unit?: string; searchQuery: string;
+  requestedSize?: { value: number; unit: 'g' | 'ml' }; }
+export interface ProductCandidate { skuId: string; productId: string;
+  sellerId: string; name: string; brand: string;
+  unitPriceCents: number; effectivePriceCents: number;
+  measurementUnit: string; unitMultiplier: number;
+  imageUrl: string; available: boolean; }
+
+--- PARSER (packages/parser) ---
+const PREFIX_UNIT = /^(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gramas|l|ml|litros|un|unidades?|pct|pacotes?|cx|caixas?|bandejas?|maços?|latas?|potes?|dúzias?)\b\s*(?:de\s+)?(.+)$/i;
+const SUFFIX_QTY  = /^(.+?)\s*[x×]\s*(\d+)$/i;
+const SUFFIX_SIZE = /^(.+?)\s+(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gramas|l|ml|litros)\b$/i;
+const SIMPLE_QTY  = /^(\d+)\s+(?:de\s+)?(.+)$/i;
+const BULLET_ONLY = /^\s*(?:[-*•]+|\d+[.)])\s+/;
+export function parseShoppingList(raw: string): ParsedListItem[] {
+  return raw.split(/\r?\n/)
+   .map(l => l.replace(BULLET_ONLY, '').trim())
+   .filter(l => l.length >= 2)
+   .map(line => {
+     const u = line.match(PREFIX_UNIT);
+     if (u) {
+       const q = parseFloat(u[1].replace(',', '.'));
+       const unit = u[2].toLowerCase(); const p = u[3].trim();
+       const w = ['g','gr','gramas','kg','ml','l','litros'].includes(unit);
+       return { id: crypto.randomUUID(), rawText: line,
+         quantity: w ? 1 : Math.ceil(q), unit,
+         searchQuery: w ? `${p} ${q}${unit}` : p };
+     }
+     const x = line.match(SUFFIX_QTY);
+     if (x) return { id: crypto.randomUUID(), rawText: line,
+       quantity: parseInt(x[2]), unit: 'un', searchQuery: x[1].trim() };
+     const z = line.match(SUFFIX_SIZE);
+     if (z) return { id: crypto.randomUUID(), rawText: line,
+       quantity: 1, unit: z[3].toLowerCase(), searchQuery: line };
+     const s = line.match(SIMPLE_QTY);
+     if (s) return { id: crypto.randomUUID(), rawText: line,
+       quantity: parseInt(s[1]), unit: 'un', searchQuery: s[2].trim() };
+     return { id: crypto.randomUUID(), rawText: line, quantity: 1,
+       searchQuery: line };
+   });
+}
+(Fallback: LLM leve com schema quando o texto vier em parágrafo corrido.)
+
+--- ADAPTER VTEX (packages/adapters/vtex.ts) ---
+export class VtexAdapter {
+  constructor(
+    private baseUrl: string,
+    private sc = '1',
+    private searchMode: SearchMode = 'intelligent-search',
+    private checkoutBaseUrl = baseUrl,
+  ) {}
+  async getRegionId(cep: string) {
+    const r = await fetch(`${this.baseUrl}/api/checkout/pub/regions?` +
+      `country=BRA&postalCode=${cep}&sc=${this.sc}`);
+    if (!r.ok) return null; return (await r.json())?.[0]?.id ?? null;
+  }
+  async search(query: string, regionId?: string|null, limit = 16) {
+    if (this.searchMode === 'intelligent-search') {
+      const hit = await this.searchIntelligent(query, regionId, limit);
+      if (hit !== null) return hit;
+    }
+    return this.searchCatalogSystem(query, limit);
+  }
+  private async searchIntelligent(query: string, regionId?: string|null, limit = 16) {
+    const p = new URLSearchParams({ query, count: String(limit), sc: this.sc });
+    if (regionId) p.set('regionId', regionId);
+    const r = await fetch(`${this.baseUrl}/api/io/_v/api/intelligent-search/` +
+      `product_search/?${p}`, { headers: { Accept: 'application/json' } });
+    if (!r.ok) return null; // fallback automático p/ catalog_system (ex.: Apoio 404)
+    const { products = [] } = await r.json();
+    return this.mapProducts(products);
+  }
+  private async searchCatalogSystem(query: string, limit = 20) {
+    const p = new URLSearchParams({
+      ft: query, _from: '0', _to: String(limit - 1),
+      O: 'OrderByScoreDESC', sc: this.sc,
+    });
+    const r = await fetch(`${this.baseUrl}/api/catalog_system/pub/products/search/?${p}`,
+      { headers: { Accept: 'application/json' } });
+    if (!r.ok) return [];
+    return this.mapProducts(await r.json());
+  }
+  private mapProducts(products: any[]): ProductCandidate[] {
+    return products.flatMap((x: any) => {
+      const sku = x.items?.[0];
+      const sel = sku?.sellers?.find((s: any) => s.sellerDefault) ?? sku?.sellers?.[0];
+      const o = sel?.commertialOffer;
+      if (!sku || !o?.AvailableQuantity) return [];
+      const unitMultiplier = sku.unitMultiplier ?? 1;
+      const measurementUnit = sku.measurementUnit ?? 'un';
+      const unitPriceCents = Math.round(o.Price * 100);
+      const effectivePriceCents = measurementUnit === 'kg'
+        ? Math.round(o.Price * unitMultiplier * 100)
+        : unitPriceCents;
+      return [{ skuId: sku.itemId, productId: x.productId,
+        sellerId: sel.sellerId, name: sku.nameComplete ?? x.productName,
+        brand: x.brand ?? '', unitPriceCents, effectivePriceCents,
+        measurementUnit, unitMultiplier,
+        imageUrl: sku.images?.[0]?.imageUrl ?? '', available: true }];
+    });
+  }
+  cartLink(items: {skuId: string; qty: number; sellerId: string}[]) {
+    return `${this.checkoutBaseUrl}/checkout/cart/add?` + items.map(i =>
+      `sku=${i.skuId}&qty=${i.qty}&seller=${i.sellerId}`).join('&') +
+      `&sc=${this.sc}`;
+  }
+}
+(Nota: validar pesáveis/preço final por CEP via orderForms/simulation quando necessário;
+no WhatsApp, encurtar a URL VTEX via tabela cart_links e rota GET /r/:code.)
+
+--- MATCHING (packages/matching/score.ts) ---
+const norm = (s: string) => s.normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const BULK = /\b(fardo|fdo|caixa com|cx c\/|atacado|display|kit|c\/\s?\d{2,}|pack|\d{1,2}x)\b/i;
+const UNWANTED = ['condensado','em po','creme','doce','zero lactose',
+  'sem lactose','diet','light','organico','achocolatado','infantil','pet'];
+export function pickBest(query: string, candidates: ProductCandidate[], preferredBrand?: string) {
+  const qn = norm(query);
+  const t = qn.split(/\s+/).filter(x => x.length > 2);
+  const wantsBulk = BULK.test(qn);
+  const sc = candidates.map(c => { const n = norm(c.name);
+    let s = t.filter(x => n.includes(x)).length / (t.length || 1) * 60;
+    if (preferredBrand && norm(c.brand) === norm(preferredBrand)) s += 30;
+    if (!wantsBulk && BULK.test(n)) s -= 40;
+    for (const m of UNWANTED) {
+      if (n.includes(m) && !qn.includes(m)) s -= 35;
+    }
+    s -= c.effectivePriceCents / 10000; return { c, s };
+  }).sort((a, b) => b.s - a.s);
+  const b = sc[0];
+  const selected = b && b.s > 20 ? b.c : null;
+  const seen = new Set<string>();
+  const alternatives = sc.map(x => x.c).filter(c => {
+    if (selected && c.skuId === selected.skuId) return false;
+    const br = norm(c.brand); if (!br || seen.has(br)) return false;
+    seen.add(br); return true;
+  }).slice(0, 5);
+  return { selected, confidence: b?.s ?? 0, alternatives };
+}
+
+--- COMPARAÇÃO (apps/api/src/services/compare.ts) ---
+Para cada loja:
+ - getRegionId(cep)
+ - para cada item (em sequência):
+     buscar no cache Redis (chave s:{loja}:{região}:{termo}, TTL 4 h);
+     se não houver, chamar search() e esperar 300 ms
+ - pickBest com a preferência de marca do usuário
+ - salvar comparação em comparisons e gerar link curto /r/:code em cart_links
+Retornar por loja: totalCents (usando effectivePriceCents), missing,
+lowConfidence (<45), shortCartUrl, minOrderCents, shippingNote, matched,
+quotedAt.
+IMPORTANTE: comparar só totais com a mesma cobertura; caso contrário,
+exibir "(30/32 itens)".
+
+--- BOT WHATSAPP (apps/api/src/routes/whatsapp.ts) ---
+ - GET: verificação (hub.verify_token -> hub.challenge)
+ - POST:
+     validar assinatura HMAC X-Hub-Signature-256 (WA_APP_SECRET);
+     deduplicar por message.id em processed_webhook_messages;
+     sem CEP -> pedir o CEP e validar 8 dígitos;
+     com CEP -> "Comparando..." -> compareList -> ordenar pelo total ->
+     enviar ranking, economia, link curto (${PUBLIC_BASE_URL}/r/:code),
+     horário da cotação + nota de frete/pedido mínimo, itens não
+     encontrados e itens para conferir;
+     "Trocar marca" -> enviar List Message (até 10 opções; limite de 3 em
+     Reply Buttons).
+ - Envio: POST https://graph.facebook.com/v21.0/{WA_PHONE_ID}/messages
+     body: {messaging_product:'whatsapp', to, type:'text'|'interactive', ...}
+ - Responder 200 imediatamente e processar em fila (evita reenvio da Meta)
+
+--- HEALTH-CHECK (apps/workers/health.ts, cron a cada 1 h) ---
+Sondas: 'leite integral', 'arroz 5kg', 'banana'.
+Se alguma loja retornar vazio -> alerta no Telegram/Discord.
+
+--- INJETOR VIA EXTENSÃO (v3, content script) ---
+GET  /api/checkout/pub/orderForm  (credentials: include) -> orderFormId
+POST /api/checkout/pub/orderForm/{id}/items
+     body: {orderItems:[{id, quantity, seller}]}
+Usar Side Panel (não popup); fila de 250 a 400 ms por item; barra de
+progresso.
+Permissões: sidePanel, storage, activeTab, tabs + host_permissions dos
+mercados.
+
+--- VARIÁVEIS DE AMBIENTE ---
+SUPABASE_URL=  SUPABASE_SERVICE_KEY=  REDIS_URL=  PUBLIC_BASE_URL=
+WA_TOKEN=  WA_PHONE_ID=  WA_VERIFY_TOKEN=  WA_APP_SECRET=  ALERT_WEBHOOK=
+
+--- DEFINIÇÃO DE PRONTO (semana 6) ---
+[ ] Menos de 60 s da lista ao link
+[ ] Matching >= 90% (testado com as listas da Fase 0)
+[ ] Link funcionando nos 3 mercados
+[ ] Health-check enviando alertas
+[ ] 30 beta testers usando
+
+TESTE DE PRECISÃO: rodar as listas reais da Fase 0 e marcar cada item como
+certo ou errado. Abaixo de 90% de acerto: não lançar; ajustar o parser e
+as regras.
+
+================================================================================
+20. PRÓXIMOS PASSOS
+================================================================================
+1. Executar a Fase 0 nesta semana.
+2. Capturar no DevTools o JSON de busca do Verdemar e do Villefort Entrega
+   (ambos VipCommerce — 1 adapter cobre os dois; Mart Minas e Supermercados
+   BH ficam fora por falta de e-commerce próprio).
+3. Implementar "Trocar marca" no WhatsApp com List Message (até 10 opções).
+4. Ao iniciar o monorepo no ambiente local, habilitar pnpm via Corepack
+   (corepack enable) ou optar por npm workspaces.
+5. Ao fim da semana 1, revisar os números da planilha e ajustar o plano.
+
+================================================================================
+                              FIM DO DOCUMENTO
+================================================================================
