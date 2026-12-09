@@ -272,7 +272,8 @@ export class SupabaseRepository implements Repository {
   private readonly fallback = new InMemoryRepository();
 
   constructor(url: string, serviceKey: string) {
-    this.client = createClient(url, serviceKey, {
+    const cleanUrl = url.trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/$/, '');
+    this.client = createClient(cleanUrl, serviceKey.trim(), {
       auth: { persistSession: false, autoRefreshToken: false },
     });
   }
@@ -601,7 +602,7 @@ export class SupabaseRepository implements Repository {
 
 export function createRepository(
   url = process.env.SUPABASE_URL,
-  serviceKey = process.env.SUPABASE_SERVICE_KEY
+  serviceKey = process.env.SUPABASE_SERVICE_KEY ?? process.env.SUPABASE_SECRET_KEY
 ): Repository {
   if (url && serviceKey) {
     return new SupabaseRepository(url, serviceKey);

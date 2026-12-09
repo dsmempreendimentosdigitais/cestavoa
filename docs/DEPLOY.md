@@ -27,9 +27,9 @@ git push -u origin main
 2. Abra **SQL Editor** e execute na ordem:
    - Todo o conteúdo de `infra/migrations/001_init.sql`
    - Todo o conteúdo de `infra/migrations/002_phase_c_accounts.sql`
-3. Em **Project Settings → API**, copie:
-   - `Project URL` → será sua variável `SUPABASE_URL`
-   - `service_role` secret → será sua variável `SUPABASE_SERVICE_KEY` *(nunca exponha essa chave no frontend)*
+3. Em **Project Settings → API** (ou **API Keys**), copie:
+   - `Project URL` → será sua variável `SUPABASE_URL` (**use apenas a URL base** `https://<projeto>.supabase.co`, **sem** `/rest/v1/`)
+   - **Secret key** (`sb_secret_...` — equivalente moderna à antiga `service_role`) → será sua variável `SUPABASE_SERVICE_KEY` *(nunca exponha essa chave no frontend; não é necessário usar a `sb_publishable_...` no backend)*
 
 ---
 

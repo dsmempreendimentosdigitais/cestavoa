@@ -4,7 +4,7 @@ import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { parseShoppingList } from '@cestavoa/parser';
 import { createCache, type CacheStore } from './lib/cache.js';
-import { createRepository, type Repository } from './lib/repository.js';
+import { createRepository, SupabaseRepository, type Repository } from './lib/repository.js';
 import {
   compareShoppingList,
   searchBrandInComparison,
@@ -138,6 +138,7 @@ export function createApp(deps: AppDependencies = {}) {
     return c.json({
       ok: true,
       service: 'cestavoa-api',
+      storage: repo instanceof SupabaseRepository ? 'supabase' : 'memory',
       activeStores: stores.map((s) => s.id),
       timestamp: new Date().toISOString(),
     });
