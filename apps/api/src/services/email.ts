@@ -3,6 +3,8 @@ export interface EmailMessage {
   subject: string;
   html: string;
   text: string;
+  replyTo?: string;
+  headers?: Record<string, string>;
 }
 
 export interface EmailSendResult {
@@ -19,6 +21,7 @@ export interface EmailSender {
 export interface ResendSenderOptions {
   apiKey?: string;
   from?: string;
+  replyTo?: string;
   fetchFn?: typeof fetch;
 }
 
@@ -28,6 +31,11 @@ export function createResendEmailSender(options: ResendSenderOptions = {}): Emai
     options.from ??
     process.env.EMAIL_FROM ??
     'Cestavoa <contato@cestavoa.com.br>'
+  ).trim();
+  const defaultReplyTo = (
+    options.replyTo ??
+    process.env.EMAIL_REPLY_TO ??
+    'cestavoa@gmail.com'
   ).trim();
   const fetchFn = options.fetchFn ?? fetch;
 
@@ -40,6 +48,21 @@ export function createResendEmailSender(options: ResendSenderOptions = {}): Emai
         return { ok: false, error: 'RESEND_API_KEY não configurada.' };
       }
 
+      const replyTo = (msg.replyTo ?? defaultReplyTo).trim();
+      const bodyPayload: Record<string, unknown> = {
+        from,
+        to: [msg.to],
+        subject: msg.subject,
+        html: msg.html,
+        text: msg.text,
+      };
+      if (replyTo) {
+        bodyPayload.reply_to = replyTo;
+      }
+      if (msg.headers && Object.keys(msg.headers).length > 0) {
+        bodyPayload.headers = msg.headers;
+      }
+
       try {
         const res = await fetchFn('https://api.resend.com/emails', {
           method: 'POST',
@@ -47,13 +70,7 @@ export function createResendEmailSender(options: ResendSenderOptions = {}): Emai
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            from,
-            to: [msg.to],
-            subject: msg.subject,
-            html: msg.html,
-            text: msg.text,
-          }),
+          body: JSON.stringify(bodyPayload),
         });
 
         const payload = (await res.json().catch(() => ({}))) as {
@@ -73,6 +90,14 @@ export function createResendEmailSender(options: ResendSenderOptions = {}): Emai
         return { ok: false, error: (err as Error).message };
       }
     },
+  };
+}
+
+function buildUnsubscribeHeaders(unsubscribeUrl?: string): Record<string, string> | undefined {
+  if (!unsubscribeUrl) return undefined;
+  return {
+    'List-Unsubscribe': `<${unsubscribeUrl}>`,
+    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
   };
 }
 
@@ -142,7 +167,7 @@ export function buildOtpEmail(params: { code: string; webBaseUrl: string }): Ema
 
   return {
     to: '',
-    subject: `Seu código Cestavoa: ${params.code}`,
+    subject: `Código de acesso Cestavoa: ${params.code}`,
     html,
     text: `Seu código de acesso no Cestavoa é: ${params.code} (válido por 15 minutos). Acesse ${params.webBaseUrl}`,
   };
@@ -185,9 +210,10 @@ export function buildTrialWelcomeEmail(params: {
 
   return {
     to: '',
-    subject: 'Seus 7 dias grátis no Cestavoa estão ativos!',
+    subject: 'Acesso completo liberado no Cestavoa (7 dias)',
     html,
-    text: `Seus 7 dias grátis no Cestavoa estão ativos até ${endDate}! Compare sua compra completa em ${params.webBaseUrl}`,
+    text: `Acesso completo liberado no Cestavoa até ${endDate}. Compare sua compra completa em ${params.webBaseUrl}`,
+    headers: buildUnsubscribeHeaders(params.unsubscribeUrl),
   };
 }
 
@@ -222,9 +248,10 @@ export function buildTrialDay3Email(params: {
 
   return {
     to: '',
-    subject: 'Dica do dia 3: como economizar ainda mais com seu teste grátis',
+    subject: 'Dica Cestavoa: como economizar dividindo em 2 mercados',
     html,
     text: `Dica Cestavoa: teste dividir a compra em 2 mercados e buscar marcas específicas em ${params.webBaseUrl}`,
+    headers: buildUnsubscribeHeaders(params.unsubscribeUrl),
   };
 }
 
@@ -259,9 +286,10 @@ export function buildTrialDay5Email(params: {
 
   return {
     to: '',
-    subject: 'Faltam 2 dias para acabar seus 7 dias grátis no Cestavoa',
+    subject: 'Aviso Cestavoa: faltam 2 dias do seu período completo',
     html,
     text: `Faltam 2 dias de acesso total no Cestavoa. Aproveite sua última comparação completa em ${params.webBaseUrl}`,
+    headers: buildUnsubscribeHeaders(params.unsubscribeUrl),
   };
 }
 
@@ -296,9 +324,10 @@ export function buildTrialDay7Email(params: {
 
   return {
     to: '',
-    subject: 'Seu teste de 7 dias terminou — continue economizando no Cestavoa',
+    subject: 'Seu período completo no Cestavoa chegou ao fim',
     html,
-    text: `Seu teste de 7 dias terminou. Continue comparando (até 10 itens grátis ou Pro/Pix avulso) em ${params.webBaseUrl}`,
+    text: `Seu período completo de 7 dias terminou. Continue comparando (até 10 itens grátis ou Pro/Pix avulso) em ${params.webBaseUrl}`,
+    headers: buildUnsubscribeHeaders(params.unsubscribeUrl),
   };
 }
 
@@ -333,8 +362,9 @@ export function buildWeeklyPromoEmail(params: {
 
   return {
     to: '',
-    subject: 'Ofertas da semana em BH: qual mercado está mais barato hoje?',
+    subject: 'Preços atualizados nos mercados de BH esta semana',
     html,
     text: `Compare os preços atualizados da semana no Atacadão, Apoio Entrega e Super Nosso em ${params.webBaseUrl}`,
+    headers: buildUnsubscribeHeaders(params.unsubscribeUrl),
   };
 }

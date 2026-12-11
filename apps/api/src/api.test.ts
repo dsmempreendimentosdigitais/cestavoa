@@ -846,10 +846,12 @@ test('Login OTP por e-mail ativa 7 dias grátis, cria sessão e envia boas-vinda
   assert.equal(verifyBody.status.marketingOptIn, true);
   assert.equal(verifyBody.status.plan, 'trial');
 
-  // E-mail D0 de boas-vindas enviado
+  // E-mail D0 de boas-vindas enviado com cabeçalhos List-Unsubscribe (RFC 8058)
   assert.equal(sent.length, 2);
-  assert.ok(sent[1].subject.includes('7 dias grátis'));
+  assert.ok(sent[1].subject.includes('Cestavoa') && sent[1].subject.includes('7 dias'));
   assert.ok(sent[1].html.includes('/v1/email/unsubscribe?token='));
+  assert.ok(sent[1].headers?.['List-Unsubscribe']?.includes('/v1/email/unsubscribe?token='));
+  assert.equal(sent[1].headers?.['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
 
   // Sessão autentica GET /v1/account/status mesmo sem enviar e-mail no header
   const statusRes = await app.request('/v1/account/status', {
@@ -949,7 +951,14 @@ test('GET /v1/email/unsubscribe remove opt-in LGPD e POST /v1/cron/email-drip re
   assert.equal(weeklySummary.sent, 1);
   assert.ok(weeklySummary.details[0].campaignKey.startsWith('weekly_'));
 
-  // Descadastro LGPD via link do rodapé
+  // Descadastro LGPD via link do rodapé e via POST One-Click (RFC 8058)
+  const postUnsubRes = await app.request(
+    `/v1/email/unsubscribe?token=${encodeURIComponent(account.unsubscribeToken!)}`,
+    { method: 'POST' }
+  );
+  assert.equal(postUnsubRes.status, 200);
+  assert.equal(((await postUnsubRes.json()) as any).ok, true);
+
   const unsubRes = await app.request(
     `/v1/email/unsubscribe?token=${encodeURIComponent(account.unsubscribeToken!)}`
   );

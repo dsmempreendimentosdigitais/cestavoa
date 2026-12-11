@@ -367,6 +367,17 @@ export function createApp(deps: AppDependencies = {}) {
     );
   });
 
+  // Suporte RFC 8058 One-Click Unsubscribe exigido por Gmail/Yahoo em cabeçalho List-Unsubscribe-Post
+  app.post('/v1/email/unsubscribe', async (c) => {
+    let token = c.req.query('token')?.trim() ?? '';
+    if (!token) {
+      const json = await c.req.json().catch(() => null) as { token?: string } | null;
+      token = json?.token?.trim() ?? '';
+    }
+    const ok = token ? await repo.unsubscribeByToken(token) : false;
+    return c.json({ ok }, ok ? 200 : 400);
+  });
+
   app.post('/v1/cron/email-drip', async (c) => {
     const expectedSecret = (deps.cronSecret ?? process.env.CRON_SECRET ?? '').trim();
     if (!expectedSecret) {
