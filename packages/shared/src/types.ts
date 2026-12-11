@@ -119,6 +119,8 @@ export interface AccountStatus {
   accountId: string;
   email: string | null;
   authenticated: boolean;
+  emailVerified?: boolean;
+  marketingOptIn?: boolean;
   plan: PlanTier;
   trialUsed: boolean;
   trialEndsAt: string | null;

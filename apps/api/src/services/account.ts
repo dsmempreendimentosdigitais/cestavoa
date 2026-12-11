@@ -1,3 +1,4 @@
+import { createHash, randomInt } from 'node:crypto';
 import type {
   AccountStatus,
   QuotaBlockReason,
@@ -7,6 +8,17 @@ import type { AccountRecord, Repository } from '../lib/repository.js';
 export const FREE_MAX_ITEMS = 10;
 export const FREE_COMPARISONS_PER_MONTH = 2;
 export const TRIAL_DAYS = 7;
+
+export function generateOtpCode(): string {
+  return String(randomInt(100000, 1000000));
+}
+
+export function hashOtpCode(email: string, code: string): string {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanCode = code.trim();
+  const pepper = process.env.AUTH_SECRET ?? process.env.SUPABASE_SERVICE_KEY ?? 'cestavoa-otp-v1';
+  return createHash('sha256').update(`${cleanEmail}:${cleanCode}:${pepper}`).digest('hex');
+}
 
 export function getCurrentMonthKey(now = new Date()): string {
   const y = now.getUTCFullYear();
@@ -82,6 +94,8 @@ export function computeAccountStatusFromRecord(
     accountId: account.accountKey,
     email: account.email,
     authenticated: Boolean(account.email),
+    emailVerified: Boolean(account.emailVerifiedAt),
+    marketingOptIn: Boolean(account.marketingOptIn),
     plan: resolvedPlan,
     trialUsed: Boolean(account.trialStartedAt),
     trialEndsAt: account.trialEndsAt,

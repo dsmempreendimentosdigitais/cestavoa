@@ -47,6 +47,27 @@ export interface AccountRecord {
   pixPassUntil: string | null;
   totalSavedCents: number;
   comparisonsCount: number;
+  emailVerifiedAt: string | null;
+  marketingOptIn: boolean;
+  marketingOptInAt: string | null;
+  unsubscribeToken: string | null;
+}
+
+export interface AuthCodeRecord {
+  id: string;
+  email: string;
+  codeHash: string;
+  marketingOptIn: boolean;
+  attempts: number;
+  expiresAt: string;
+  consumedAt: string | null;
+}
+
+export interface AuthSessionRecord {
+  token: string;
+  accountKey: string;
+  email: string;
+  expiresAt: string;
 }
 
 export interface UpgradeIntentInput {
@@ -79,6 +100,36 @@ export interface Repository {
   getMonthlyComparisonsUsed(accountKey: string, monthKey: string): Promise<number>;
   recordComparisonUsage(accountKey: string, monthKey: string, savingsCents: number): Promise<void>;
   saveUpgradeIntent(input: UpgradeIntentInput): Promise<void>;
+  createAuthCode(
+    email: string,
+    codeHash: string,
+    marketingOptIn: boolean,
+    expiresAt: string
+  ): Promise<void>;
+  getLatestActiveAuthCode(email: string): Promise<AuthCodeRecord | null>;
+  incrementAuthCodeAttempts(id: string): Promise<void>;
+  consumeAuthCode(id: string): Promise<void>;
+  createAuthSession(
+    accountKey: string,
+    email: string,
+    expiresAt: string
+  ): Promise<AuthSessionRecord>;
+  getAuthSession(token: string): Promise<AuthSessionRecord | null>;
+  deleteAuthSession(token: string): Promise<void>;
+  markEmailVerifiedAndOptIn(
+    email: string,
+    marketingOptIn: boolean,
+    fallbackAccountKey?: string | null
+  ): Promise<{ account: AccountRecord; trialJustActivated: boolean; alreadyUsed: boolean }>;
+  unsubscribeByToken(token: string): Promise<boolean>;
+  listVerifiedEmailAccounts(): Promise<AccountRecord[]>;
+  hasEmailBeenSent(accountKey: string, campaignKey: string): Promise<boolean>;
+  recordEmailSent(
+    accountKey: string,
+    email: string,
+    campaignKey: string,
+    providerId?: string | null
+  ): Promise<void>;
 }
 
 function generateShortCode(): string {
@@ -98,6 +149,9 @@ export class InMemoryRepository implements Repository {
   private readonly accounts = new Map<string, AccountRecord>();
   private readonly monthlyUsage = new Map<string, number>();
   private readonly upgradeIntents: UpgradeIntentInput[] = [];
+  private readonly authCodes: AuthCodeRecord[] = [];
+  private readonly authSessions = new Map<string, AuthSessionRecord>();
+  private readonly sentEmails = new Set<string>();
 
   async getActiveStores(): Promise<StoreConfig[]> {
     return this.stores.filter((s) => s.active);
@@ -207,6 +261,10 @@ export class InMemoryRepository implements Repository {
       pixPassUntil: null,
       totalSavedCents: 0,
       comparisonsCount: 0,
+      emailVerifiedAt: null,
+      marketingOptIn: false,
+      marketingOptInAt: null,
+      unsubscribeToken: null,
     };
     this.accounts.set(accountKey, created);
     return { ...created };
@@ -263,6 +321,141 @@ export class InMemoryRepository implements Repository {
 
   async saveUpgradeIntent(input: UpgradeIntentInput): Promise<void> {
     this.upgradeIntents.push(input);
+  }
+
+  async createAuthCode(
+    email: string,
+    codeHash: string,
+    marketingOptIn: boolean,
+    expiresAt: string
+  ): Promise<void> {
+    this.authCodes.push({
+      id: randomUUID(),
+      email: email.trim().toLowerCase(),
+      codeHash,
+      marketingOptIn,
+      attempts: 0,
+      expiresAt,
+      consumedAt: null,
+    });
+  }
+
+  async getLatestActiveAuthCode(email: string): Promise<AuthCodeRecord | null> {
+    const clean = email.trim().toLowerCase();
+    for (let i = this.authCodes.length - 1; i >= 0; i -= 1) {
+      const rec = this.authCodes[i];
+      if (rec.email === clean && !rec.consumedAt) {
+        return { ...rec };
+      }
+    }
+    return null;
+  }
+
+  async incrementAuthCodeAttempts(id: string): Promise<void> {
+    const rec = this.authCodes.find((c) => c.id === id);
+    if (rec) rec.attempts += 1;
+  }
+
+  async consumeAuthCode(id: string): Promise<void> {
+    const rec = this.authCodes.find((c) => c.id === id);
+    if (rec) rec.consumedAt = new Date().toISOString();
+  }
+
+  async createAuthSession(
+    accountKey: string,
+    email: string,
+    expiresAt: string
+  ): Promise<AuthSessionRecord> {
+    const session: AuthSessionRecord = {
+      token: randomBytes(24).toString('base64url'),
+      accountKey,
+      email: email.trim().toLowerCase(),
+      expiresAt,
+    };
+    this.authSessions.set(session.token, session);
+    return { ...session };
+  }
+
+  async getAuthSession(token: string): Promise<AuthSessionRecord | null> {
+    const session = this.authSessions.get(token);
+    if (!session) return null;
+    if (new Date(session.expiresAt).getTime() <= Date.now()) {
+      this.authSessions.delete(token);
+      return null;
+    }
+    return { ...session };
+  }
+
+  async deleteAuthSession(token: string): Promise<void> {
+    this.authSessions.delete(token);
+  }
+
+  async markEmailVerifiedAndOptIn(
+    email: string,
+    marketingOptIn: boolean,
+    fallbackAccountKey?: string | null
+  ): Promise<{ account: AccountRecord; trialJustActivated: boolean; alreadyUsed: boolean }> {
+    const cleanEmail = email.trim().toLowerCase();
+    const accountKey = `email:${cleanEmail}`;
+    const existing = await this.getOrCreateAccount(accountKey, cleanEmail);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const alreadyUsed = Boolean(existing.trialStartedAt);
+    const endsIso = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const anonStats =
+      fallbackAccountKey && fallbackAccountKey !== accountKey
+        ? this.accounts.get(fallbackAccountKey)
+        : undefined;
+
+    const updated: AccountRecord = {
+      ...existing,
+      email: cleanEmail,
+      emailVerifiedAt: existing.emailVerifiedAt ?? nowIso,
+      marketingOptIn: existing.marketingOptIn || marketingOptIn,
+      marketingOptInAt:
+        existing.marketingOptInAt ?? (marketingOptIn ? nowIso : null),
+      unsubscribeToken: existing.unsubscribeToken ?? randomBytes(16).toString('hex'),
+      plan: existing.plan === 'pro' ? 'pro' : !alreadyUsed ? 'trial' : existing.plan,
+      trialStartedAt: existing.trialStartedAt ?? nowIso,
+      trialEndsAt: existing.trialEndsAt ?? endsIso,
+      totalSavedCents: existing.totalSavedCents || anonStats?.totalSavedCents || 0,
+      comparisonsCount: existing.comparisonsCount || anonStats?.comparisonsCount || 0,
+    };
+    this.accounts.set(accountKey, updated);
+    return {
+      account: { ...updated },
+      trialJustActivated: !alreadyUsed,
+      alreadyUsed,
+    };
+  }
+
+  async unsubscribeByToken(token: string): Promise<boolean> {
+    for (const acc of this.accounts.values()) {
+      if (acc.unsubscribeToken === token) {
+        acc.marketingOptIn = false;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async listVerifiedEmailAccounts(): Promise<AccountRecord[]> {
+    return Array.from(this.accounts.values())
+      .filter((a) => Boolean(a.email && a.emailVerifiedAt))
+      .map((a) => ({ ...a }));
+  }
+
+  async hasEmailBeenSent(accountKey: string, campaignKey: string): Promise<boolean> {
+    return this.sentEmails.has(`${accountKey}:${campaignKey}`);
+  }
+
+  async recordEmailSent(
+    accountKey: string,
+    _email: string,
+    campaignKey: string,
+    _providerId?: string | null
+  ): Promise<void> {
+    this.sentEmails.add(`${accountKey}:${campaignKey}`);
   }
 }
 
@@ -486,6 +679,10 @@ export class SupabaseRepository implements Repository {
       pixPassUntil: (row.pix_pass_until as string | null) ?? null,
       totalSavedCents: Number(row.total_saved_cents ?? 0),
       comparisonsCount: Number(row.comparisons_count ?? 0),
+      emailVerifiedAt: (row.email_verified_at as string | null) ?? null,
+      marketingOptIn: Boolean(row.marketing_opt_in ?? false),
+      marketingOptInAt: (row.marketing_opt_in_at as string | null) ?? null,
+      unsubscribeToken: (row.unsubscribe_token as string | null) ?? null,
     };
   }
 
@@ -596,6 +793,228 @@ export class SupabaseRepository implements Repository {
     });
     if (error) {
       await this.fallback.saveUpgradeIntent(input);
+    }
+  }
+
+  async createAuthCode(
+    email: string,
+    codeHash: string,
+    marketingOptIn: boolean,
+    expiresAt: string
+  ): Promise<void> {
+    const { error } = await this.client.from('auth_codes').insert({
+      email: email.trim().toLowerCase(),
+      code_hash: codeHash,
+      marketing_opt_in: marketingOptIn,
+      expires_at: expiresAt,
+    });
+    if (error) {
+      await this.fallback.createAuthCode(email, codeHash, marketingOptIn, expiresAt);
+    }
+  }
+
+  async getLatestActiveAuthCode(email: string): Promise<AuthCodeRecord | null> {
+    const clean = email.trim().toLowerCase();
+    const { data, error } = await this.client
+      .from('auth_codes')
+      .select('id, email, code_hash, marketing_opt_in, attempts, expires_at, consumed_at')
+      .eq('email', clean)
+      .is('consumed_at', null)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) return this.fallback.getLatestActiveAuthCode(clean);
+    if (!data) return null;
+    return {
+      id: String(data.id),
+      email: String(data.email),
+      codeHash: String(data.code_hash),
+      marketingOptIn: Boolean(data.marketing_opt_in),
+      attempts: Number(data.attempts ?? 0),
+      expiresAt: String(data.expires_at),
+      consumedAt: (data.consumed_at as string | null) ?? null,
+    };
+  }
+
+  async incrementAuthCodeAttempts(id: string): Promise<void> {
+    const { data, error } = await this.client
+      .from('auth_codes')
+      .select('attempts')
+      .eq('id', id)
+      .maybeSingle();
+    if (error || !data) {
+      await this.fallback.incrementAuthCodeAttempts(id);
+      return;
+    }
+    await this.client
+      .from('auth_codes')
+      .update({ attempts: Number(data.attempts ?? 0) + 1 })
+      .eq('id', id);
+  }
+
+  async consumeAuthCode(id: string): Promise<void> {
+    const { error } = await this.client
+      .from('auth_codes')
+      .update({ consumed_at: new Date().toISOString() })
+      .eq('id', id);
+    if (error) {
+      await this.fallback.consumeAuthCode(id);
+    }
+  }
+
+  async createAuthSession(
+    accountKey: string,
+    email: string,
+    expiresAt: string
+  ): Promise<AuthSessionRecord> {
+    const token = randomBytes(24).toString('base64url');
+    const cleanEmail = email.trim().toLowerCase();
+    const { error } = await this.client.from('auth_sessions').insert({
+      token,
+      account_key: accountKey,
+      email: cleanEmail,
+      expires_at: expiresAt,
+    });
+    if (error) return this.fallback.createAuthSession(accountKey, cleanEmail, expiresAt);
+    return { token, accountKey, email: cleanEmail, expiresAt };
+  }
+
+  async getAuthSession(token: string): Promise<AuthSessionRecord | null> {
+    const { data, error } = await this.client
+      .from('auth_sessions')
+      .select('token, account_key, email, expires_at')
+      .eq('token', token)
+      .maybeSingle();
+
+    if (error) return this.fallback.getAuthSession(token);
+    if (!data) return null;
+    if (new Date(String(data.expires_at)).getTime() <= Date.now()) {
+      await this.deleteAuthSession(token);
+      return null;
+    }
+    return {
+      token: String(data.token),
+      accountKey: String(data.account_key),
+      email: String(data.email),
+      expiresAt: String(data.expires_at),
+    };
+  }
+
+  async deleteAuthSession(token: string): Promise<void> {
+    const { error } = await this.client.from('auth_sessions').delete().eq('token', token);
+    if (error) {
+      await this.fallback.deleteAuthSession(token);
+    }
+  }
+
+  async markEmailVerifiedAndOptIn(
+    email: string,
+    marketingOptIn: boolean,
+    fallbackAccountKey?: string | null
+  ): Promise<{ account: AccountRecord; trialJustActivated: boolean; alreadyUsed: boolean }> {
+    const cleanEmail = email.trim().toLowerCase();
+    const accountKey = `email:${cleanEmail}`;
+    const existing = await this.getOrCreateAccount(accountKey, cleanEmail);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const alreadyUsed = Boolean(existing.trialStartedAt);
+    const endsIso = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    let carriedSaved = existing.totalSavedCents;
+    let carriedCount = existing.comparisonsCount;
+    if (!alreadyUsed && fallbackAccountKey && fallbackAccountKey !== accountKey) {
+      const prev = await this.getOrCreateAccount(fallbackAccountKey);
+      carriedSaved = carriedSaved || prev.totalSavedCents;
+      carriedCount = carriedCount || prev.comparisonsCount;
+    }
+
+    const { data: updated, error } = await this.client
+      .from('accounts')
+      .update({
+        email: cleanEmail,
+        email_verified_at: existing.emailVerifiedAt ?? nowIso,
+        marketing_opt_in: existing.marketingOptIn || marketingOptIn,
+        marketing_opt_in_at:
+          existing.marketingOptInAt ?? (marketingOptIn ? nowIso : null),
+        unsubscribe_token: existing.unsubscribeToken ?? randomBytes(16).toString('hex'),
+        plan: existing.plan === 'pro' ? 'pro' : !alreadyUsed ? 'trial' : existing.plan,
+        trial_started_at: existing.trialStartedAt ?? nowIso,
+        trial_ends_at: existing.trialEndsAt ?? endsIso,
+        total_saved_cents: carriedSaved,
+        comparisons_count: carriedCount,
+      })
+      .eq('account_key', accountKey)
+      .select('*')
+      .single();
+
+    if (error || !updated) {
+      return this.fallback.markEmailVerifiedAndOptIn(
+        cleanEmail,
+        marketingOptIn,
+        fallbackAccountKey
+      );
+    }
+
+    return {
+      account: this.mapAccountRow(updated as Record<string, unknown>),
+      trialJustActivated: !alreadyUsed,
+      alreadyUsed,
+    };
+  }
+
+  async unsubscribeByToken(token: string): Promise<boolean> {
+    const { data, error } = await this.client
+      .from('accounts')
+      .update({ marketing_opt_in: false })
+      .eq('unsubscribe_token', token)
+      .select('account_key')
+      .maybeSingle();
+
+    if (error) return this.fallback.unsubscribeByToken(token);
+    return Boolean(data?.account_key);
+  }
+
+  async listVerifiedEmailAccounts(): Promise<AccountRecord[]> {
+    const { data, error } = await this.client
+      .from('accounts')
+      .select('*')
+      .not('email', 'is', null)
+      .not('email_verified_at', 'is', null);
+
+    if (error) return this.fallback.listVerifiedEmailAccounts();
+    return (data ?? []).map((row) => this.mapAccountRow(row as Record<string, unknown>));
+  }
+
+  async hasEmailBeenSent(accountKey: string, campaignKey: string): Promise<boolean> {
+    const { data, error } = await this.client
+      .from('email_logs')
+      .select('id')
+      .eq('account_key', accountKey)
+      .eq('campaign_key', campaignKey)
+      .maybeSingle();
+
+    if (error) return this.fallback.hasEmailBeenSent(accountKey, campaignKey);
+    return Boolean(data?.id);
+  }
+
+  async recordEmailSent(
+    accountKey: string,
+    email: string,
+    campaignKey: string,
+    providerId?: string | null
+  ): Promise<void> {
+    const { error } = await this.client.from('email_logs').upsert(
+      {
+        account_key: accountKey,
+        email: email.trim().toLowerCase(),
+        campaign_key: campaignKey,
+        provider_id: providerId ?? null,
+      },
+      { onConflict: 'account_key,campaign_key', ignoreDuplicates: true }
+    );
+    if (error) {
+      await this.fallback.recordEmailSent(accountKey, email, campaignKey, providerId);
     }
   }
 }

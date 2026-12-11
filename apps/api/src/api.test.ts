@@ -6,6 +6,8 @@ import type { StoreAdapter } from '@cestavoa/adapters';
 import { createApp } from './app.js';
 import { InMemoryCache } from './lib/cache.js';
 import { InMemoryRepository } from './lib/repository.js';
+import type { EmailMessage, EmailSender } from './services/email.js';
+import { runEmailDripBatch } from './services/drip.js';
 
 function createMockAdapterFactory(): (store: StoreConfig) => StoreAdapter {
   return (store) => ({
@@ -778,4 +780,191 @@ test('Fase C: plano gratuito permite 10 itens e 2 comparações/mês, bloqueia 3
   });
   assert.equal(intentRes.status, 200);
   assert.equal(((await intentRes.json()) as any).ok, true);
+});
+
+function createMockEmailSender(): { sender: EmailSender; sent: EmailMessage[] } {
+  const sent: EmailMessage[] = [];
+  return {
+    sent,
+    sender: {
+      isConfigured: () => true,
+      async send(msg) {
+        sent.push(msg);
+        return { ok: true, id: `mock-${sent.length}` };
+      },
+    },
+  };
+}
+
+test('Login OTP por e-mail ativa 7 dias grátis, cria sessão e envia boas-vindas (D0)', async () => {
+  const { sender, sent } = createMockEmailSender();
+  const repo = new InMemoryRepository();
+  const app = createApp({
+    repo,
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    delayMs: 0,
+  });
+
+  const reqRes = await app.request('/v1/auth/request-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'samuel.mc85@gmail.com', marketingOptIn: true }),
+  });
+  assert.equal(reqRes.status, 200);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, 'samuel.mc85@gmail.com');
+
+  const codeMatch = sent[0].text.match(/\b(\d{6})\b/);
+  assert.ok(codeMatch?.[1]);
+  const otpCode = codeMatch[1];
+
+  // Código errado -> 400
+  const wrongRes = await app.request('/v1/auth/verify-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'samuel.mc85@gmail.com', code: '000000' }),
+  });
+  assert.equal(wrongRes.status, 400);
+
+  // Código certo -> 200, sessão criada, trial ativado e e-mail D0 disparado
+  const verifyRes = await app.request('/v1/auth/verify-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cestavoa-client': 'anon-123' },
+    body: JSON.stringify({ email: 'samuel.mc85@gmail.com', code: otpCode }),
+  });
+  assert.equal(verifyRes.status, 200);
+  const verifyBody = (await verifyRes.json()) as any;
+  assert.equal(verifyBody.ok, true);
+  assert.ok(verifyBody.sessionToken);
+  assert.equal(verifyBody.trialJustActivated, true);
+  assert.equal(verifyBody.status.authenticated, true);
+  assert.equal(verifyBody.status.emailVerified, true);
+  assert.equal(verifyBody.status.marketingOptIn, true);
+  assert.equal(verifyBody.status.plan, 'trial');
+
+  // E-mail D0 de boas-vindas enviado
+  assert.equal(sent.length, 2);
+  assert.ok(sent[1].subject.includes('7 dias grátis'));
+  assert.ok(sent[1].html.includes('/v1/email/unsubscribe?token='));
+
+  // Sessão autentica GET /v1/account/status mesmo sem enviar e-mail no header
+  const statusRes = await app.request('/v1/account/status', {
+    headers: { 'x-cestavoa-session': verifyBody.sessionToken },
+  });
+  assert.equal(statusRes.status, 200);
+  const statusBody = (await statusRes.json()) as any;
+  assert.equal(statusBody.status.email, 'samuel.mc85@gmail.com');
+  assert.equal(statusBody.status.plan, 'trial');
+
+  // Logout invalida sessão
+  await app.request('/v1/auth/logout', {
+    method: 'POST',
+    headers: { 'x-cestavoa-session': verifyBody.sessionToken },
+  });
+  assert.equal(await repo.getAuthSession(verifyBody.sessionToken), null);
+});
+
+test('GET /v1/email/unsubscribe remove opt-in LGPD e POST /v1/cron/email-drip respeita régua D3/D5/D7/semanal sem duplicar', async () => {
+  const { sender, sent } = createMockEmailSender();
+  const repo = new InMemoryRepository();
+  const app = createApp({
+    repo,
+    cache: new InMemoryCache(),
+    emailSender: sender,
+    cronSecret: 'segredo-teste',
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+  });
+
+  // Cria conta verificada via método do repositório simulando trial iniciado em D0
+  const { account } = await repo.markEmailVerifiedAndOptIn('lead@bh.com.br', true);
+  assert.ok(account.unsubscribeToken);
+  const startMs = new Date(account.trialStartedAt!).getTime();
+
+  // Sem secret -> 401
+  const unauthCron = await app.request('/v1/cron/email-drip', { method: 'POST' });
+  assert.equal(unauthCron.status, 401);
+
+  // Secret correto no D0 -> nada enviado (D0 já é imediato)
+  const day0Cron = await app.request('/v1/cron/email-drip', {
+    method: 'POST',
+    headers: { 'x-cron-secret': 'segredo-teste' },
+  });
+  assert.equal(day0Cron.status, 200);
+  assert.equal(((await day0Cron.json()) as any).sent, 0);
+
+  // Simula Dia 3 -> envia trial_d3 e deduplica se rodar de novo no Dia 3
+  const d3Summary = await runEmailDripBatch({
+    repo,
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    now: new Date(startMs + 3.5 * 24 * 60 * 60 * 1000),
+  });
+  assert.equal(d3Summary.sent, 1);
+  assert.equal(d3Summary.details[0].campaignKey, 'trial_d3');
+
+  const d3Repeat = await runEmailDripBatch({
+    repo,
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    now: new Date(startMs + 4 * 24 * 60 * 60 * 1000),
+  });
+  assert.equal(d3Repeat.sent, 0);
+
+  // Simula Dia 5 -> envia trial_d5
+  const d5Summary = await runEmailDripBatch({
+    repo,
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    now: new Date(startMs + 5.5 * 24 * 60 * 60 * 1000),
+  });
+  assert.equal(d5Summary.sent, 1);
+  assert.equal(d5Summary.details[0].campaignKey, 'trial_d5');
+
+  // Simula Dia 7 -> envia trial_d7 e em seguida semanal (para opt-in)
+  const d7Summary = await runEmailDripBatch({
+    repo,
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    now: new Date(startMs + 7.2 * 24 * 60 * 60 * 1000),
+  });
+  assert.equal(d7Summary.sent, 1);
+  assert.equal(d7Summary.details[0].campaignKey, 'trial_d7');
+
+  const weeklySummary = await runEmailDripBatch({
+    repo,
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    now: new Date(startMs + 7.3 * 24 * 60 * 60 * 1000),
+  });
+  assert.equal(weeklySummary.sent, 1);
+  assert.ok(weeklySummary.details[0].campaignKey.startsWith('weekly_'));
+
+  // Descadastro LGPD via link do rodapé
+  const unsubRes = await app.request(
+    `/v1/email/unsubscribe?token=${encodeURIComponent(account.unsubscribeToken!)}`
+  );
+  assert.equal(unsubRes.status, 200);
+  const html = await unsubRes.text();
+  assert.ok(html.includes('Descadastro confirmado'));
+
+  // Na semana seguinte não envia semanal porque opt-in virou false
+  const nextWeekSummary = await runEmailDripBatch({
+    repo,
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    now: new Date(startMs + 15 * 24 * 60 * 60 * 1000),
+  });
+  assert.equal(nextWeekSummary.sent, 0);
+  assert.equal(sent.length, 4);
 });

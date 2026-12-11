@@ -14,10 +14,19 @@ import {
 import {
   buildAccountStatus,
   checkComparisonQuota,
+  generateOtpCode,
   getCurrentMonthKey,
+  hashOtpCode,
   normalizeEmail,
   resolveAccountKeys,
 } from './services/account.js';
+import {
+  buildOtpEmail,
+  buildTrialWelcomeEmail,
+  createResendEmailSender,
+  type EmailSender,
+} from './services/email.js';
+import { runEmailDripBatch } from './services/drip.js';
 import {
   formatComparisonWhatsAppMessage,
   verifyWebhookSignature,
@@ -28,6 +37,9 @@ export interface AppDependencies {
   cache?: CacheStore;
   adapterFactory?: AdapterFactory;
   publicBaseUrl?: string;
+  webBaseUrl?: string;
+  cronSecret?: string;
+  emailSender?: EmailSender;
   delayMs?: number;
   waAppSecret?: string;
   waVerifyToken?: string;
@@ -87,6 +99,17 @@ const upgradeIntentSchema = z.object({
   estimatedSavingsCents: z.number().int().min(0).optional(),
 });
 
+const authRequestCodeSchema = z.object({
+  email: z.string().email(),
+  marketingOptIn: z.boolean().optional(),
+});
+
+const authVerifyCodeSchema = z.object({
+  email: z.string().email(),
+  code: z.string().trim().regex(/^\d{6}$/),
+  marketingOptIn: z.boolean().optional(),
+});
+
 async function defaultWaSender(to: string, body: string): Promise<void> {
   const token = process.env.WA_TOKEN;
   const phoneId = process.env.WA_PHONE_ID;
@@ -111,27 +134,53 @@ export function createApp(deps: AppDependencies = {}) {
   const repo = deps.repo ?? createRepository();
   const cache = deps.cache ?? createCache();
   const waSender = deps.waSender ?? defaultWaSender;
+  const emailSender = deps.emailSender ?? createResendEmailSender();
+  const publicBase = (
+    deps.publicBaseUrl ??
+    process.env.PUBLIC_BASE_URL ??
+    'http://localhost:3001'
+  ).replace(/\/$/, '');
+  const webBase = (
+    deps.webBaseUrl ??
+    process.env.WEB_BASE_URL ??
+    'https://cestavoa.com.br'
+  ).replace(/\/$/, '');
 
   const app = new Hono();
   app.use(
     '*',
     cors({
       origin: '*',
-      allowHeaders: ['Content-Type', 'x-cestavoa-client', 'x-cestavoa-email'],
+      allowHeaders: [
+        'Content-Type',
+        'x-cestavoa-client',
+        'x-cestavoa-email',
+        'x-cestavoa-session',
+        'x-cron-secret',
+      ],
       allowMethods: ['GET', 'POST', 'OPTIONS'],
     })
   );
 
-  const extractIdentity = (
+  const extractIdentity = async (
     c: { req: { header: (name: string) => string | undefined } },
     fallbackUserId?: string,
     overrideEmail?: string
-  ) =>
-    resolveAccountKeys({
+  ) => {
+    const ip = c.req.header('x-forwarded-for') ?? c.req.header('x-real-ip');
+    const sessionToken = c.req.header('x-cestavoa-session')?.trim();
+    if (sessionToken) {
+      const session = await repo.getAuthSession(sessionToken);
+      if (session) {
+        return resolveAccountKeys({ email: session.email, ip });
+      }
+    }
+    return resolveAccountKeys({
       email: overrideEmail ?? c.req.header('x-cestavoa-email'),
       clientId: c.req.header('x-cestavoa-client') ?? fallbackUserId,
-      ip: c.req.header('x-forwarded-for') ?? c.req.header('x-real-ip'),
+      ip,
     });
+  };
 
   app.get('/health', async (c) => {
     const stores = await repo.getActiveStores();
@@ -155,9 +204,190 @@ export function createApp(deps: AppDependencies = {}) {
   });
 
   app.get('/v1/account/status', async (c) => {
-    const identity = extractIdentity(c);
+    const identity = await extractIdentity(c);
     const status = await buildAccountStatus(repo, identity);
     return c.json({ status });
+  });
+
+  app.post('/v1/auth/request-code', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = authRequestCodeSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Informe um e-mail válido para receber o código.' }, 400);
+    }
+
+    const email = normalizeEmail(parsed.data.email);
+    if (!email) {
+      return c.json({ error: 'Informe um e-mail válido para receber o código.' }, 400);
+    }
+
+    const code = generateOtpCode();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const marketingOptIn = Boolean(parsed.data.marketingOptIn);
+    await repo.createAuthCode(email, hashOtpCode(email, code), marketingOptIn, expiresAt);
+
+    if (emailSender.isConfigured()) {
+      const msg = { ...buildOtpEmail({ code, webBaseUrl: webBase }), to: email };
+      const sent = await emailSender.send(msg);
+      if (!sent.ok) {
+        return c.json(
+          { error: `Não foi possível enviar o código para ${email}: ${sent.error ?? 'erro no provedor'}` },
+          502
+        );
+      }
+      return c.json({
+        ok: true,
+        delivery: 'email',
+        message: `Enviamos um código de 6 dígitos para ${email}.`,
+      });
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+      return c.json(
+        {
+          error:
+            'Envio de e-mail ainda não configurado no servidor (RESEND_API_KEY ausente).',
+        },
+        503
+      );
+    }
+
+    return c.json({
+      ok: true,
+      delivery: 'dev_preview',
+      devCode: code,
+      message: 'Modo desenvolvimento sem RESEND_API_KEY: use o código de teste exibido.',
+    });
+  });
+
+  app.post('/v1/auth/verify-code', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = authVerifyCodeSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Informe um e-mail válido e o código numérico de 6 dígitos.' }, 400);
+    }
+
+    const email = normalizeEmail(parsed.data.email);
+    if (!email) {
+      return c.json({ error: 'E-mail inválido.' }, 400);
+    }
+
+    const latest = await repo.getLatestActiveAuthCode(email);
+    if (!latest) {
+      return c.json({ error: 'Nenhum código ativo encontrado. Peça um novo código.' }, 400);
+    }
+    if (latest.attempts >= 5) {
+      return c.json({ error: 'Muitas tentativas incorretas. Peça um novo código.' }, 400);
+    }
+    if (new Date(latest.expiresAt).getTime() <= Date.now()) {
+      return c.json({ error: 'Código expirado. Peça um novo código.' }, 400);
+    }
+
+    const expectedHash = hashOtpCode(email, parsed.data.code);
+    if (expectedHash !== latest.codeHash) {
+      await repo.incrementAuthCodeAttempts(latest.id);
+      return c.json({ error: 'Código incorreto. Confira o número enviado para o seu e-mail.' }, 400);
+    }
+
+    await repo.consumeAuthCode(latest.id);
+
+    const anonIdentity = await extractIdentity(c);
+    const fallbackKey = anonIdentity.accountKey.startsWith('email:')
+      ? null
+      : anonIdentity.accountKey;
+    const effectiveOptIn = Boolean(parsed.data.marketingOptIn ?? latest.marketingOptIn);
+
+    const { account, trialJustActivated, alreadyUsed } = await repo.markEmailVerifiedAndOptIn(
+      email,
+      effectiveOptIn,
+      fallbackKey
+    );
+
+    const sessionExpiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
+    const session = await repo.createAuthSession(account.accountKey, email, sessionExpiresAt);
+
+    if (trialJustActivated && emailSender.isConfigured()) {
+      const unsubscribeUrl = account.unsubscribeToken
+        ? `${publicBase}/v1/email/unsubscribe?token=${encodeURIComponent(account.unsubscribeToken)}`
+        : undefined;
+      const welcome = {
+        ...buildTrialWelcomeEmail({
+          trialEndsAt: account.trialEndsAt,
+          webBaseUrl: webBase,
+          unsubscribeUrl,
+          marketingOptIn: account.marketingOptIn,
+        }),
+        to: email,
+      };
+      const sent = await emailSender.send(welcome);
+      if (sent.ok) {
+        await repo.recordEmailSent(account.accountKey, email, 'trial_d0', sent.id ?? null);
+      }
+    }
+
+    const nextIdentity = resolveAccountKeys({
+      email,
+      ip: c.req.header('x-forwarded-for') ?? c.req.header('x-real-ip'),
+    });
+    const status = await buildAccountStatus(repo, nextIdentity);
+
+    return c.json({
+      ok: true,
+      sessionToken: session.token,
+      status,
+      trialJustActivated,
+      alreadyUsed,
+    });
+  });
+
+  app.post('/v1/auth/logout', async (c) => {
+    const token = c.req.header('x-cestavoa-session')?.trim();
+    if (token) {
+      await repo.deleteAuthSession(token);
+    }
+    return c.json({ ok: true });
+  });
+
+  app.get('/v1/email/unsubscribe', async (c) => {
+    const token = c.req.query('token')?.trim() ?? '';
+    const ok = token ? await repo.unsubscribeByToken(token) : false;
+    const title = ok ? 'Descadastro confirmado' : 'Link de descadastro inválido';
+    const body = ok
+      ? 'Você foi descadastrado dos avisos de ofertas e promoções do Cestavoa conforme a LGPD.'
+      : 'Não encontramos este link de descadastro ou ele já expirou.';
+    return c.html(
+      `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${title} — cestavoa</title></head>` +
+        `<body style="font-family:Arial,sans-serif;background:#FAF8F4;color:#1C1917;padding:40px 16px;">` +
+        `<div style="max-width:480px;margin:0 auto;background:#FFFDF9;border:1px solid #E7E2D8;border-radius:16px;padding:24px;">` +
+        `<h1 style="color:#14532D;font-size:20px;margin:0 0 12px;">${title}</h1>` +
+        `<p style="font-size:14px;line-height:1.5;margin:0 0 18px;">${body}</p>` +
+        `<a href="${webBase}" style="display:inline-block;background:#15803D;color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:10px 16px;border-radius:10px;">Voltar para o Cestavoa</a>` +
+        `</div></body></html>`,
+      ok ? 200 : 400
+    );
+  });
+
+  app.post('/v1/cron/email-drip', async (c) => {
+    const expectedSecret = (deps.cronSecret ?? process.env.CRON_SECRET ?? '').trim();
+    if (!expectedSecret) {
+      return c.json({ error: 'CRON_SECRET não configurado no servidor.' }, 503);
+    }
+    const provided = (
+      c.req.header('x-cron-secret') ??
+      c.req.query('secret') ??
+      ''
+    ).trim();
+    if (provided !== expectedSecret) {
+      return c.json({ error: 'Não autorizado.' }, 401);
+    }
+
+    const summary = await runEmailDripBatch({
+      repo,
+      emailSender,
+      publicBaseUrl: publicBase,
+      webBaseUrl: webBase,
+    });
+    return c.json({ ok: true, ...summary });
   });
 
   app.post('/v1/account/trial', async (c) => {
@@ -167,7 +397,7 @@ export function createApp(deps: AppDependencies = {}) {
       return c.json({ error: 'Informe um e-mail válido para ativar os 7 dias grátis.' }, 400);
     }
 
-    const identity = extractIdentity(c);
+    const identity = await extractIdentity(c);
     const email = normalizeEmail(parsed.data.email);
     if (!email) {
       return c.json({ error: 'Informe um e-mail válido para ativar os 7 dias grátis.' }, 400);
@@ -187,7 +417,7 @@ export function createApp(deps: AppDependencies = {}) {
       return c.json({ error: 'Dados inválidos para registrar interesse.' }, 400);
     }
 
-    const identity = extractIdentity(c, undefined, parsed.data.email);
+    const identity = await extractIdentity(c, undefined, parsed.data.email);
     await repo.saveUpgradeIntent({
       accountKey: identity.accountKey,
       email: identity.email,
@@ -218,7 +448,7 @@ export function createApp(deps: AppDependencies = {}) {
       return c.json({ error: 'A lista está vazia. Envie pelo menos 1 item.' }, 400);
     }
 
-    const identity = extractIdentity(c, parsed.data.userId);
+    const identity = await extractIdentity(c, parsed.data.userId);
     const currentStatus = await buildAccountStatus(repo, identity);
     const quota = checkComparisonQuota(currentStatus, parsedItems.length);
     if (!quota.allowed) {
@@ -271,7 +501,7 @@ export function createApp(deps: AppDependencies = {}) {
       return c.json({ error: 'A lista está vazia. Envie pelo menos 1 item.' }, 400);
     }
 
-    const identity = extractIdentity(c, parsed.data.userId);
+    const identity = await extractIdentity(c, parsed.data.userId);
     const currentStatus = await buildAccountStatus(repo, identity);
     const quota = checkComparisonQuota(currentStatus, parsedItems.length);
     if (!quota.allowed) {

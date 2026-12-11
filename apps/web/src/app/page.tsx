@@ -534,10 +534,13 @@ export default function HomePage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [clientId, setClientId] = useState<string>('web-anon');
   const [savedEmail, setSavedEmail] = useState<string | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [mounted, setMounted] = useState(false);
   const [accountStatus, setAccountStatus] = useState<AccountStatus>(() => defaultAccountStatus());
   const [localSavedCents, setLocalSavedCents] = useState(0);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
+  const [upgradeModalMode, setUpgradeModalMode] = useState<'auth' | 'plans'>('auth');
   const [upgradeBlockMessage, setUpgradeBlockMessage] = useState<string | null>(null);
   const [brandSearchItemId, setBrandSearchItemId] = useState<string | null>(null);
   const [brandSearchQuery, setBrandSearchQuery] = useState('');
@@ -572,6 +575,10 @@ export default function HomePage() {
     const email = window.localStorage.getItem('cestavoa_email');
     if (email) setSavedEmail(email);
 
+    const token = window.localStorage.getItem('cestavoa_session_token');
+    if (token) setSessionToken(token);
+    setMounted(true);
+
     const savedCentsRaw = Number(window.localStorage.getItem('cestavoa_total_saved_cents') ?? '0');
     if (Number.isFinite(savedCentsRaw) && savedCentsRaw > 0) {
       setLocalSavedCents(savedCentsRaw);
@@ -592,6 +599,7 @@ export default function HomePage() {
     fetch(`${apiBase}/v1/account/status`, {
       headers: {
         'x-cestavoa-client': cid,
+        ...(token ? { 'x-cestavoa-session': token } : {}),
         ...(email ? { 'x-cestavoa-email': email } : {}),
       },
     })
@@ -640,8 +648,30 @@ export default function HomePage() {
     return {
       'Content-Type': 'application/json',
       'x-cestavoa-client': clientId,
+      ...(sessionToken ? { 'x-cestavoa-session': sessionToken } : {}),
       ...(effectiveEmail ? { 'x-cestavoa-email': effectiveEmail } : {}),
     };
+  }
+
+  async function handleLogout() {
+    if (sessionToken) {
+      await fetch(`${apiBase}/v1/auth/logout`, {
+        method: 'POST',
+        headers: { 'x-cestavoa-session': sessionToken },
+      }).catch(() => undefined);
+    }
+    window.localStorage.removeItem('cestavoa_session_token');
+    window.localStorage.removeItem('cestavoa_email');
+    setSessionToken(null);
+    setSavedEmail(null);
+    fetch(`${apiBase}/v1/account/status`, {
+      headers: { 'x-cestavoa-client': clientId },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { status?: AccountStatus } | null) => {
+        if (data?.status) setAccountStatus(data.status);
+      })
+      .catch(() => setAccountStatus(defaultAccountStatus()));
   }
 
   function recordHistoryAndSavings(payload: ComparisonPayload, cleanCep: string) {
@@ -685,19 +715,21 @@ export default function HomePage() {
   }
 
   const quotedTime = useMemo(() => {
+    if (!mounted) return '';
     return new Date(result.quotedAt).toLocaleTimeString('pt-BR', {
       hour: '2-digit',
       minute: '2-digit',
     });
-  }, [result.quotedAt]);
+  }, [mounted, result.quotedAt]);
 
   const freshnessLabel = useMemo(() => {
+    if (!mounted) return 'Atualizado';
     const diffMin = Math.max(0, Math.floor((nowMs - new Date(result.quotedAt).getTime()) / 60000));
     if (diffMin < 1) return 'Atualizado agora';
     if (diffMin < 60) return `Atualizado há ${diffMin} min`;
     const hours = Math.floor(diffMin / 60);
     return `Atualizado há ${hours}h`;
-  }, [nowMs, result.quotedAt]);
+  }, [mounted, nowMs, result.quotedAt]);
 
   async function handleCompare(bypassCache = false) {
     const cleanCep = cep.replace(/\D/g, '');
@@ -1073,6 +1105,7 @@ export default function HomePage() {
                     type="button"
                     onClick={() => {
                       setUpgradeBlockMessage(null);
+                      setUpgradeModalMode('auth');
                       setUpgradeModalOpen(true);
                     }}
                     className={`px-2.5 py-1 rounded-lg font-bold transition ${theme.winnerButton}`}
@@ -1090,16 +1123,44 @@ export default function HomePage() {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setUpgradeBlockMessage(null);
-              setUpgradeModalOpen(true);
-            }}
-            className={`px-3 py-1 rounded-lg border font-semibold transition ${theme.presetBtn}`}
-          >
-            Planos / Pix R$ 2,90
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            {accountStatus.authenticated && accountStatus.email ? (
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${theme.border} ${theme.textSecondary}`}>
+                <span>{accountStatus.email}</span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="underline font-semibold cursor-pointer"
+                >
+                  Sair
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setUpgradeBlockMessage(null);
+                  setUpgradeModalMode('auth');
+                  setUpgradeModalOpen(true);
+                }}
+                className={`px-3 py-1 rounded-lg border font-semibold transition ${theme.presetBtn}`}
+              >
+                Entrar
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setUpgradeBlockMessage(null);
+                setUpgradeModalMode('plans');
+                setUpgradeModalOpen(true);
+              }}
+              className={`px-3 py-1 rounded-lg border font-semibold transition ${theme.presetBtn}`}
+            >
+              Planos / Pix R$ 2,90
+            </button>
+          </div>
         </div>
 
         {/* Hero + Input (esquerda) e Resultados (direita) */}
@@ -1905,9 +1966,13 @@ export default function HomePage() {
         apiBase={apiBase}
         clientId={clientId}
         savedEmail={savedEmail}
-        onTrialActivated={(nextStatus, email) => {
+        sessionToken={sessionToken}
+        initialMode={upgradeModalMode}
+        onAuthenticated={(nextStatus, email, nextSessionToken) => {
           setSavedEmail(email);
+          setSessionToken(nextSessionToken);
           window.localStorage.setItem('cestavoa_email', email);
+          window.localStorage.setItem('cestavoa_session_token', nextSessionToken);
           setAccountStatus(nextStatus);
           setUpgradeBlockMessage(null);
         }}
