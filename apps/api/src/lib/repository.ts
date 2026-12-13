@@ -70,6 +70,90 @@ export interface AuthSessionRecord {
   expiresAt: string;
 }
 
+export interface PageVisitInput {
+  path: string;
+  clientId?: string | null;
+  referrer?: string | null;
+}
+
+export interface SiteReviewRecord {
+  id: string;
+  accountKey: string;
+  email: string;
+  authorName: string | null;
+  rating: number;
+  comment: string | null;
+  approved: boolean;
+  createdAt: string;
+}
+
+export type SupportCategory = 'duvida' | 'sugestao' | 'reclamacao';
+
+export interface SupportMessageRecord {
+  id: string;
+  accountKey: string | null;
+  email: string;
+  name: string | null;
+  category: SupportCategory;
+  message: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface AdminDashboardMetrics {
+  generatedAt: string;
+  visits: { today: number; last7Days: number; last30Days: number; total: number };
+  accounts: {
+    total: number;
+    verifiedEmails: number;
+    marketingOptIn: number;
+    byPlan: { trial: number; free: number; pro: number; activePixPass: number };
+    recent: AccountRecord[];
+  };
+  comparisons: {
+    total: number;
+    today: number;
+    last7Days: number;
+    totalSavingsCents: number;
+    cartLinkClicks: number;
+    recent: Array<{
+      id: string;
+      cep: string;
+      itemCount: number;
+      cheapestStoreName: string;
+      savingsCents: number;
+      createdAt: string;
+    }>;
+  };
+  upgradeIntents: {
+    total: number;
+    byPlan: Record<string, number>;
+    recent: Array<{
+      email: string | null;
+      planChoice: string;
+      estimatedSavingsCents: number;
+      createdAt: string;
+    }>;
+  };
+  reviews: {
+    total: number;
+    averageRating: number;
+    list: SiteReviewRecord[];
+  };
+  support: {
+    openCount: number;
+    total: number;
+    list: SupportMessageRecord[];
+  };
+  feedbacks: Array<{
+    rawText: string;
+    storeId: string;
+    wrongSku: string;
+    createdAt?: string;
+  }>;
+}
+
 export interface UpgradeIntentInput {
   accountKey: string;
   email?: string | null;
@@ -130,6 +214,29 @@ export interface Repository {
     campaignKey: string,
     providerId?: string | null
   ): Promise<void>;
+  recordPageVisit(input: PageVisitInput): Promise<void>;
+  createSiteReview(input: {
+    accountKey: string;
+    email: string;
+    authorName?: string | null;
+    rating: number;
+    comment?: string | null;
+  }): Promise<SiteReviewRecord>;
+  listApprovedReviews(limit?: number): Promise<{
+    averageRating: number;
+    total: number;
+    reviews: SiteReviewRecord[];
+  }>;
+  toggleReviewApproved(id: string, approved: boolean): Promise<boolean>;
+  createSupportMessage(input: {
+    accountKey?: string | null;
+    email: string;
+    name?: string | null;
+    category: SupportCategory;
+    message: string;
+  }): Promise<SupportMessageRecord>;
+  resolveSupportMessage(id: string): Promise<boolean>;
+  getAdminDashboardMetrics(): Promise<AdminDashboardMetrics>;
 }
 
 function generateShortCode(): string {
@@ -142,16 +249,27 @@ export class InMemoryRepository implements Repository {
   private readonly usersByPhone = new Map<string, UserRecord>();
   private readonly brandPrefs = new Map<string, Map<string, string>>();
   private readonly comparisons = new Map<string, ComparisonResponse>();
+  private readonly comparisonLog: Array<{
+    id: string;
+    cep: string;
+    itemCount: number;
+    cheapestStoreName: string;
+    savingsCents: number;
+    createdAt: string;
+  }> = [];
   private readonly cartLinks = new Map<string, CartLinkRecord>();
-  private readonly feedbacks: FeedbackInput[] = [];
+  private readonly feedbacks: Array<FeedbackInput & { createdAt: string }> = [];
   private readonly lists: SavedListRecord[] = [];
   private readonly webhookIds = new Set<string>();
   private readonly accounts = new Map<string, AccountRecord>();
   private readonly monthlyUsage = new Map<string, number>();
-  private readonly upgradeIntents: UpgradeIntentInput[] = [];
+  private readonly upgradeIntents: Array<UpgradeIntentInput & { createdAt: string }> = [];
   private readonly authCodes: AuthCodeRecord[] = [];
   private readonly authSessions = new Map<string, AuthSessionRecord>();
   private readonly sentEmails = new Set<string>();
+  private readonly pageVisits: Array<PageVisitInput & { createdAt: string }> = [];
+  private readonly siteReviews: SiteReviewRecord[] = [];
+  private readonly supportMessages: SupportMessageRecord[] = [];
 
   async getActiveStores(): Promise<StoreConfig[]> {
     return this.stores.filter((s) => s.active);
@@ -187,8 +305,16 @@ export class InMemoryRepository implements Repository {
     prefs.set(term.toLowerCase(), brand);
   }
 
-  async saveComparison(_cep: string, _rawText: string, result: ComparisonResponse): Promise<void> {
+  async saveComparison(cep: string, _rawText: string, result: ComparisonResponse): Promise<void> {
     this.comparisons.set(result.comparisonId, result);
+    this.comparisonLog.unshift({
+      id: result.comparisonId,
+      cep,
+      itemCount: result.items.length,
+      cheapestStoreName: result.stores[0]?.storeName ?? 'Mercado',
+      savingsCents: result.savingsCents,
+      createdAt: result.quotedAt ?? new Date().toISOString(),
+    });
   }
 
   async getComparison(comparisonId: string): Promise<ComparisonResponse | null> {
@@ -221,7 +347,7 @@ export class InMemoryRepository implements Repository {
   }
 
   async saveFeedback(input: FeedbackInput): Promise<void> {
-    this.feedbacks.push(input);
+    this.feedbacks.unshift({ ...input, createdAt: new Date().toISOString() });
   }
 
   async saveList(userId: string, name: string, rawText: string): Promise<SavedListRecord> {
@@ -320,7 +446,7 @@ export class InMemoryRepository implements Repository {
   }
 
   async saveUpgradeIntent(input: UpgradeIntentInput): Promise<void> {
-    this.upgradeIntents.push(input);
+    this.upgradeIntents.unshift({ ...input, createdAt: new Date().toISOString() });
   }
 
   async createAuthCode(
@@ -457,6 +583,168 @@ export class InMemoryRepository implements Repository {
   ): Promise<void> {
     this.sentEmails.add(`${accountKey}:${campaignKey}`);
   }
+
+  async recordPageVisit(input: PageVisitInput): Promise<void> {
+    this.pageVisits.unshift({ ...input, createdAt: new Date().toISOString() });
+  }
+
+  async createSiteReview(input: {
+    accountKey: string;
+    email: string;
+    authorName?: string | null;
+    rating: number;
+    comment?: string | null;
+  }): Promise<SiteReviewRecord> {
+    const rec: SiteReviewRecord = {
+      id: randomUUID(),
+      accountKey: input.accountKey,
+      email: input.email.trim().toLowerCase(),
+      authorName: input.authorName?.trim() || null,
+      rating: Math.max(1, Math.min(5, Math.round(input.rating))),
+      comment: input.comment?.trim() || null,
+      approved: true,
+      createdAt: new Date().toISOString(),
+    };
+    this.siteReviews.unshift(rec);
+    return { ...rec };
+  }
+
+  async listApprovedReviews(limit = 20): Promise<{
+    averageRating: number;
+    total: number;
+    reviews: SiteReviewRecord[];
+  }> {
+    const approved = this.siteReviews.filter((r) => r.approved);
+    const total = approved.length;
+    const sum = approved.reduce((acc, r) => acc + r.rating, 0);
+    return {
+      averageRating: total > 0 ? Math.round((sum / total) * 10) / 10 : 0,
+      total,
+      reviews: approved.slice(0, limit).map((r) => ({ ...r })),
+    };
+  }
+
+  async toggleReviewApproved(id: string, approved: boolean): Promise<boolean> {
+    const rec = this.siteReviews.find((r) => r.id === id);
+    if (!rec) return false;
+    rec.approved = approved;
+    return true;
+  }
+
+  async createSupportMessage(input: {
+    accountKey?: string | null;
+    email: string;
+    name?: string | null;
+    category: SupportCategory;
+    message: string;
+  }): Promise<SupportMessageRecord> {
+    const rec: SupportMessageRecord = {
+      id: randomUUID(),
+      accountKey: input.accountKey ?? null,
+      email: input.email.trim().toLowerCase(),
+      name: input.name?.trim() || null,
+      category: input.category,
+      message: input.message.trim(),
+      status: 'open',
+      createdAt: new Date().toISOString(),
+      resolvedAt: null,
+    };
+    this.supportMessages.unshift(rec);
+    return { ...rec };
+  }
+
+  async resolveSupportMessage(id: string): Promise<boolean> {
+    const rec = this.supportMessages.find((m) => m.id === id);
+    if (!rec) return false;
+    rec.status = 'resolved';
+    rec.resolvedAt = new Date().toISOString();
+    return true;
+  }
+
+  async getAdminDashboardMetrics(): Promise<AdminDashboardMetrics> {
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setUTCHours(0, 0, 0, 0);
+    const todayMs = startOfToday.getTime();
+    const d7Ms = now - 7 * 24 * 60 * 60 * 1000;
+    const d30Ms = now - 30 * 24 * 60 * 60 * 1000;
+
+    const accountsArr = Array.from(this.accounts.values());
+    let trial = 0;
+    let free = 0;
+    let pro = 0;
+    let activePixPass = 0;
+    for (const acc of accountsArr) {
+      const trialActive = acc.trialEndsAt && new Date(acc.trialEndsAt).getTime() > now;
+      const pixActive = acc.pixPassUntil && new Date(acc.pixPassUntil).getTime() > now;
+      if (pixActive) activePixPass += 1;
+      if (acc.plan === 'pro') pro += 1;
+      else if (trialActive) trial += 1;
+      else free += 1;
+    }
+
+    const byPlanIntents: Record<string, number> = {};
+    for (const u of this.upgradeIntents) {
+      byPlanIntents[u.planChoice] = (byPlanIntents[u.planChoice] ?? 0) + 1;
+    }
+
+    const reviewSum = this.siteReviews.reduce((s, r) => s + r.rating, 0);
+    const cartLinkClicks = Array.from(this.cartLinks.values()).reduce((s, c) => s + c.clicks, 0);
+
+    return {
+      generatedAt: new Date().toISOString(),
+      visits: {
+        today: this.pageVisits.filter((v) => new Date(v.createdAt).getTime() >= todayMs).length,
+        last7Days: this.pageVisits.filter((v) => new Date(v.createdAt).getTime() >= d7Ms).length,
+        last30Days: this.pageVisits.filter((v) => new Date(v.createdAt).getTime() >= d30Ms).length,
+        total: this.pageVisits.length,
+      },
+      accounts: {
+        total: accountsArr.length,
+        verifiedEmails: accountsArr.filter((a) => Boolean(a.emailVerifiedAt)).length,
+        marketingOptIn: accountsArr.filter((a) => a.marketingOptIn).length,
+        byPlan: { trial, free, pro, activePixPass },
+        recent: accountsArr.slice(-20).reverse(),
+      },
+      comparisons: {
+        total: this.comparisonLog.length,
+        today: this.comparisonLog.filter((c) => new Date(c.createdAt).getTime() >= todayMs).length,
+        last7Days: this.comparisonLog.filter((c) => new Date(c.createdAt).getTime() >= d7Ms).length,
+        totalSavingsCents: this.comparisonLog.reduce((s, c) => s + c.savingsCents, 0),
+        cartLinkClicks,
+        recent: this.comparisonLog.slice(0, 20),
+      },
+      upgradeIntents: {
+        total: this.upgradeIntents.length,
+        byPlan: byPlanIntents,
+        recent: this.upgradeIntents.slice(0, 20).map((u) => ({
+          email: u.email ?? null,
+          planChoice: u.planChoice,
+          estimatedSavingsCents: u.estimatedSavingsCents,
+          createdAt: u.createdAt,
+        })),
+      },
+      reviews: {
+        total: this.siteReviews.length,
+        averageRating:
+          this.siteReviews.length > 0
+            ? Math.round((reviewSum / this.siteReviews.length) * 10) / 10
+            : 0,
+        list: this.siteReviews.slice(0, 30),
+      },
+      support: {
+        openCount: this.supportMessages.filter((m) => m.status === 'open').length,
+        total: this.supportMessages.length,
+        list: this.supportMessages.slice(0, 30),
+      },
+      feedbacks: this.feedbacks.slice(0, 20).map((f) => ({
+        rawText: f.rawText,
+        storeId: f.storeId,
+        wrongSku: f.wrongSku,
+        createdAt: f.createdAt,
+      })),
+    };
+  }
 }
 
 /** Repositório conectado ao Supabase (Postgres), mantendo cache de comparação em memória se necessário. */
@@ -554,13 +842,23 @@ export class SupabaseRepository implements Repository {
     userId?: string
   ): Promise<void> {
     await this.fallback.saveComparison(cep, rawText, result);
-    await this.client.from('comparisons').insert({
+    const { error } = await this.client.from('comparisons').insert({
       id: result.comparisonId,
       user_id: userId ?? null,
       cep,
       raw_text: rawText,
       result_json: result,
     });
+    // Se userId não existir na tabela users (visitante web anônimo), salva sem FK
+    if (error && userId) {
+      await this.client.from('comparisons').insert({
+        id: result.comparisonId,
+        user_id: null,
+        cep,
+        raw_text: rawText,
+        result_json: result,
+      });
+    }
   }
 
   async getComparison(comparisonId: string): Promise<ComparisonResponse | null> {
@@ -619,13 +917,23 @@ export class SupabaseRepository implements Repository {
   }
 
   async saveFeedback(input: FeedbackInput): Promise<void> {
-    await this.client.from('match_feedback').insert({
+    await this.fallback.saveFeedback(input);
+    const { error } = await this.client.from('match_feedback').insert({
       user_id: input.userId ?? null,
       raw_text: input.rawText,
       store_id: input.storeId,
       wrong_sku: input.wrongSku,
       correct_sku: input.correctSku ?? null,
     });
+    if (error && input.userId) {
+      await this.client.from('match_feedback').insert({
+        user_id: null,
+        raw_text: input.rawText,
+        store_id: input.storeId,
+        wrong_sku: input.wrongSku,
+        correct_sku: input.correctSku ?? null,
+      });
+    }
   }
 
   async saveList(userId: string, name: string, rawText: string): Promise<SavedListRecord> {
@@ -1016,6 +1324,310 @@ export class SupabaseRepository implements Repository {
     if (error) {
       await this.fallback.recordEmailSent(accountKey, email, campaignKey, providerId);
     }
+  }
+
+  async recordPageVisit(input: PageVisitInput): Promise<void> {
+    const { error } = await this.client.from('page_visits').insert({
+      path: input.path || '/',
+      client_id: input.clientId ?? null,
+      referrer: input.referrer ?? null,
+    });
+    if (error) {
+      await this.fallback.recordPageVisit(input);
+    }
+  }
+
+  private mapReviewRow(row: Record<string, unknown>): SiteReviewRecord {
+    return {
+      id: String(row.id),
+      accountKey: String(row.account_key),
+      email: String(row.email),
+      authorName: (row.author_name as string | null) ?? null,
+      rating: Number(row.rating ?? 5),
+      comment: (row.comment as string | null) ?? null,
+      approved: Boolean(row.approved ?? true),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  async createSiteReview(input: {
+    accountKey: string;
+    email: string;
+    authorName?: string | null;
+    rating: number;
+    comment?: string | null;
+  }): Promise<SiteReviewRecord> {
+    const { data, error } = await this.client
+      .from('site_reviews')
+      .insert({
+        account_key: input.accountKey,
+        email: input.email.trim().toLowerCase(),
+        author_name: input.authorName?.trim() || null,
+        rating: Math.max(1, Math.min(5, Math.round(input.rating))),
+        comment: input.comment?.trim() || null,
+        approved: true,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return this.fallback.createSiteReview(input);
+    }
+    return this.mapReviewRow(data as Record<string, unknown>);
+  }
+
+  async listApprovedReviews(limit = 20): Promise<{
+    averageRating: number;
+    total: number;
+    reviews: SiteReviewRecord[];
+  }> {
+    const { data, error } = await this.client
+      .from('site_reviews')
+      .select('*')
+      .eq('approved', true)
+      .order('created_at', { ascending: false })
+      .limit(Math.max(limit, 50));
+
+    if (error) return this.fallback.listApprovedReviews(limit);
+    const list = (data ?? []).map((r) => this.mapReviewRow(r as Record<string, unknown>));
+    const total = list.length;
+    const sum = list.reduce((s, r) => s + r.rating, 0);
+    return {
+      averageRating: total > 0 ? Math.round((sum / total) * 10) / 10 : 0,
+      total,
+      reviews: list.slice(0, limit),
+    };
+  }
+
+  async toggleReviewApproved(id: string, approved: boolean): Promise<boolean> {
+    const { data, error } = await this.client
+      .from('site_reviews')
+      .update({ approved })
+      .eq('id', id)
+      .select('id')
+      .maybeSingle();
+
+    if (error) return this.fallback.toggleReviewApproved(id, approved);
+    return Boolean(data?.id);
+  }
+
+  private mapSupportRow(row: Record<string, unknown>): SupportMessageRecord {
+    const cat = String(row.category ?? 'duvida');
+    return {
+      id: String(row.id),
+      accountKey: (row.account_key as string | null) ?? null,
+      email: String(row.email),
+      name: (row.name as string | null) ?? null,
+      category:
+        cat === 'sugestao' || cat === 'reclamacao' ? cat : 'duvida',
+      message: String(row.message),
+      status: row.status === 'resolved' ? 'resolved' : 'open',
+      createdAt: String(row.created_at),
+      resolvedAt: (row.resolved_at as string | null) ?? null,
+    };
+  }
+
+  async createSupportMessage(input: {
+    accountKey?: string | null;
+    email: string;
+    name?: string | null;
+    category: SupportCategory;
+    message: string;
+  }): Promise<SupportMessageRecord> {
+    const { data, error } = await this.client
+      .from('support_messages')
+      .insert({
+        account_key: input.accountKey ?? null,
+        email: input.email.trim().toLowerCase(),
+        name: input.name?.trim() || null,
+        category: input.category,
+        message: input.message.trim(),
+        status: 'open',
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return this.fallback.createSupportMessage(input);
+    }
+    return this.mapSupportRow(data as Record<string, unknown>);
+  }
+
+  async resolveSupportMessage(id: string): Promise<boolean> {
+    const { data, error } = await this.client
+      .from('support_messages')
+      .update({ status: 'resolved', resolved_at: new Date().toISOString() })
+      .eq('id', id)
+      .select('id')
+      .maybeSingle();
+
+    if (error) return this.fallback.resolveSupportMessage(id);
+    return Boolean(data?.id);
+  }
+
+  async getAdminDashboardMetrics(): Promise<AdminDashboardMetrics> {
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setUTCHours(0, 0, 0, 0);
+    const todayIso = startOfToday.toISOString();
+    const d7Iso = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const d30Iso = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    const [
+      visitsRes,
+      accountsRes,
+      comparisonsRes,
+      cartClicksRes,
+      intentsRes,
+      reviewsRes,
+      supportRes,
+      feedbackRes,
+    ] = await Promise.all([
+      this.client
+        .from('page_visits')
+        .select('created_at')
+        .gte('created_at', d30Iso)
+        .limit(5000),
+      this.client
+        .from('accounts')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(500),
+      this.client
+        .from('comparisons')
+        .select('id, cep, result_json, created_at')
+        .order('created_at', { ascending: false })
+        .limit(200),
+      this.client.from('cart_links').select('clicks').limit(1000),
+      this.client
+        .from('upgrade_intents')
+        .select('email, plan_choice, estimated_savings_cents, created_at')
+        .order('created_at', { ascending: false })
+        .limit(200),
+      this.client
+        .from('site_reviews')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      this.client
+        .from('support_messages')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      this.client
+        .from('match_feedback')
+        .select('raw_text, store_id, wrong_sku, created_at')
+        .order('created_at', { ascending: false })
+        .limit(50),
+    ]);
+
+    const visitsTotalRes = await this.client
+      .from('page_visits')
+      .select('id', { count: 'exact', head: true });
+
+    const visitRows = visitsRes.data ?? [];
+    const accountsArr = (accountsRes.data ?? []).map((r) =>
+      this.mapAccountRow(r as Record<string, unknown>)
+    );
+
+    let trial = 0;
+    let free = 0;
+    let pro = 0;
+    let activePixPass = 0;
+    for (const acc of accountsArr) {
+      const trialActive = acc.trialEndsAt && new Date(acc.trialEndsAt).getTime() > now;
+      const pixActive = acc.pixPassUntil && new Date(acc.pixPassUntil).getTime() > now;
+      if (pixActive) activePixPass += 1;
+      if (acc.plan === 'pro') pro += 1;
+      else if (trialActive) trial += 1;
+      else free += 1;
+    }
+
+    const compRows = (comparisonsRes.data ?? []).map((row) => {
+      const json = (row.result_json ?? {}) as Partial<ComparisonResponse>;
+      return {
+        id: String(row.id),
+        cep: String(row.cep ?? ''),
+        itemCount: Array.isArray(json.items) ? json.items.length : 0,
+        cheapestStoreName: json.stores?.[0]?.storeName ?? 'Mercado',
+        savingsCents: Number(json.savingsCents ?? 0),
+        createdAt: String(row.created_at),
+      };
+    });
+
+    const compTotalRes = await this.client
+      .from('comparisons')
+      .select('id', { count: 'exact', head: true });
+
+    const intentRows = (intentsRes.data ?? []).map((r) => ({
+      email: (r.email as string | null) ?? null,
+      planChoice: String(r.plan_choice),
+      estimatedSavingsCents: Number(r.estimated_savings_cents ?? 0),
+      createdAt: String(r.created_at),
+    }));
+    const byPlanIntents: Record<string, number> = {};
+    for (const u of intentRows) {
+      byPlanIntents[u.planChoice] = (byPlanIntents[u.planChoice] ?? 0) + 1;
+    }
+
+    const reviewRows = (reviewsRes.data ?? []).map((r) =>
+      this.mapReviewRow(r as Record<string, unknown>)
+    );
+    const reviewSum = reviewRows.reduce((s, r) => s + r.rating, 0);
+
+    const supportRows = (supportRes.data ?? []).map((r) =>
+      this.mapSupportRow(r as Record<string, unknown>)
+    );
+
+    return {
+      generatedAt: new Date().toISOString(),
+      visits: {
+        today: visitRows.filter((v) => String(v.created_at) >= todayIso).length,
+        last7Days: visitRows.filter((v) => String(v.created_at) >= d7Iso).length,
+        last30Days: visitRows.length,
+        total: Number(visitsTotalRes.count ?? visitRows.length),
+      },
+      accounts: {
+        total: accountsArr.length,
+        verifiedEmails: accountsArr.filter((a) => Boolean(a.emailVerifiedAt)).length,
+        marketingOptIn: accountsArr.filter((a) => a.marketingOptIn).length,
+        byPlan: { trial, free, pro, activePixPass },
+        recent: accountsArr.slice(0, 25),
+      },
+      comparisons: {
+        total: Number(compTotalRes.count ?? compRows.length),
+        today: compRows.filter((c) => c.createdAt >= todayIso).length,
+        last7Days: compRows.filter((c) => c.createdAt >= d7Iso).length,
+        totalSavingsCents: compRows.reduce((s, c) => s + c.savingsCents, 0),
+        cartLinkClicks: (cartClicksRes.data ?? []).reduce(
+          (s, c) => s + Number(c.clicks ?? 0),
+          0
+        ),
+        recent: compRows.slice(0, 25),
+      },
+      upgradeIntents: {
+        total: intentRows.length,
+        byPlan: byPlanIntents,
+        recent: intentRows.slice(0, 25),
+      },
+      reviews: {
+        total: reviewRows.length,
+        averageRating:
+          reviewRows.length > 0 ? Math.round((reviewSum / reviewRows.length) * 10) / 10 : 0,
+        list: reviewRows.slice(0, 50),
+      },
+      support: {
+        openCount: supportRows.filter((m) => m.status === 'open').length,
+        total: supportRows.length,
+        list: supportRows.slice(0, 50),
+      },
+      feedbacks: (feedbackRes.data ?? []).map((f) => ({
+        rawText: String(f.raw_text),
+        storeId: String(f.store_id),
+        wrongSku: String(f.wrong_sku),
+        createdAt: String(f.created_at),
+      })),
+    };
   }
 }
 

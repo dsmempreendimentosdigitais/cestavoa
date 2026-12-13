@@ -1034,3 +1034,149 @@ test('POST /v1/match/update-quantity recalcula preços, links de carrinho e spli
   const statusBody = (await statusRes.json()) as any;
   assert.equal(statusBody.status.comparisonsUsedThisMonth, 1);
 });
+
+test('Avaliações com estrelas, Suporte e Painel Admin (/admin) com login/senha e e-mail de avaliação', async () => {
+  const { sender, sent } = createMockEmailSender();
+  const repo = new InMemoryRepository();
+  const app = createApp({
+    repo,
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    emailSender: sender,
+    adminEmail: 'cestavoa@gmail.com',
+    adminPassword: 'SenhaForteAdmin123',
+    supportEmail: 'cestavoa@gmail.com',
+    googleReviewUrl: 'https://g.page/r/cestavoa-test/review',
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    delayMs: 0,
+  });
+
+  // 1. Visita anônima registrada
+  const visitRes = await app.request('/v1/analytics/visit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cestavoa-client': 'vis-1' },
+    body: JSON.stringify({ path: '/', referrer: 'https://instagram.com' }),
+  });
+  assert.equal(visitRes.status, 200);
+
+  // 2. Avaliação exige login -> 401 sem sessão
+  const anonReview = await app.request('/v1/reviews', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rating: 5, comment: 'Excelente' }),
+  });
+  assert.equal(anonReview.status, 401);
+
+  // 3. Autentica via OTP
+  await app.request('/v1/auth/request-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cliente.bh@gmail.com', marketingOptIn: true }),
+  });
+  const otp = sent[0].text.match(/\b(\d{6})\b/)![1];
+  const verifyRes = await app.request('/v1/auth/verify-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cliente.bh@gmail.com', code: otp }),
+  });
+  const { sessionToken } = (await verifyRes.json()) as any;
+
+  // Usuário autenticado envia avaliação 5 estrelas
+  const reviewRes = await app.request('/v1/reviews', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cestavoa-session': sessionToken },
+    body: JSON.stringify({
+      authorName: 'Carla - Savassi',
+      rating: 5,
+      comment: 'Economizei R$ 42 na compra da semana!',
+    }),
+  });
+  assert.equal(reviewRes.status, 201);
+  const reviewBody = (await reviewRes.json()) as any;
+  assert.equal(reviewBody.review.rating, 5);
+
+  const listReviews = await (await app.request('/v1/reviews')).json() as any;
+  assert.equal(listReviews.total, 1);
+  assert.equal(listReviews.averageRating, 5);
+
+  // 4. Fale Conosco envia para painel e notifica suporte
+  const sentBeforeSupport = sent.length;
+  const supRes = await app.request('/v1/support', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'cliente.bh@gmail.com',
+      name: 'Carla',
+      category: 'sugestao',
+      message: 'Incluir Verdemar em breve por favor.',
+    }),
+  });
+  assert.equal(supRes.status, 200);
+  const supBody = (await supRes.json()) as any;
+  assert.equal(sent.length, sentBeforeSupport + 1);
+  assert.equal(sent[sent.length - 1].to, 'cestavoa@gmail.com');
+  assert.equal(sent[sent.length - 1].replyTo, 'cliente.bh@gmail.com');
+
+  // 5. Painel Admin: bloqueia senha errada (401), aceita correta e retorna métricas
+  const badAdmin = await app.request('/v1/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cestavoa@gmail.com', password: 'errada' }),
+  });
+  assert.equal(badAdmin.status, 401);
+
+  const okAdmin = await app.request('/v1/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cestavoa@gmail.com', password: 'SenhaForteAdmin123' }),
+  });
+  assert.equal(okAdmin.status, 200);
+  const adminToken = ((await okAdmin.json()) as any).token;
+
+  const dashUnauth = await app.request('/v1/admin/dashboard');
+  assert.equal(dashUnauth.status, 401);
+
+  const dashRes = await app.request('/v1/admin/dashboard', {
+    headers: { 'x-admin-token': adminToken },
+  });
+  assert.equal(dashRes.status, 200);
+  const dash = ((await dashRes.json()) as any).metrics;
+  assert.equal(dash.visits.total, 1);
+  assert.equal(dash.reviews.total, 1);
+  assert.equal(dash.support.openCount, 1);
+  assert.equal(dash.accounts.verifiedEmails, 1);
+
+  // Admin resolve mensagem de suporte e oculta avaliação
+  const resSup = await app.request(`/v1/admin/support/${supBody.id}/resolve`, {
+    method: 'POST',
+    headers: { 'x-admin-token': adminToken },
+  });
+  assert.equal(resSup.status, 200);
+
+  const togRev = await app.request(`/v1/admin/reviews/${reviewBody.review.id}/toggle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': adminToken },
+    body: JSON.stringify({ approved: false }),
+  });
+  assert.equal(togRev.status, 200);
+
+  const listAfterHide = await (await app.request('/v1/reviews')).json() as any;
+  assert.equal(listAfterHide.total, 0);
+
+  // 6. Régua dispara review_request após 2 dias quando o usuário já comparou >= 1 lista
+  await repo.recordComparisonUsage('email:cliente.bh@gmail.com', '2026-12', 3200);
+  const acc = await repo.getOrCreateAccount('email:cliente.bh@gmail.com');
+  const startMs = new Date(acc.trialStartedAt!).getTime();
+  const dripSummary = await runEmailDripBatch({
+    repo,
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    googleReviewUrl: 'https://g.page/r/cestavoa-test/review',
+    now: new Date(startMs + 2.2 * 24 * 60 * 60 * 1000),
+  });
+  assert.equal(dripSummary.sent, 1);
+  assert.equal(dripSummary.details[0].campaignKey, 'review_request');
+  assert.ok(sent[sent.length - 1].html.includes('https://g.page/r/cestavoa-test/review'));
+});

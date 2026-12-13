@@ -1,5 +1,6 @@
 import type { Repository } from '../lib/repository.js';
 import {
+  buildReviewRequestEmail,
   buildTrialDay3Email,
   buildTrialDay5Email,
   buildTrialDay7Email,
@@ -13,6 +14,7 @@ export interface EmailDripDeps {
   emailSender: EmailSender;
   publicBaseUrl: string;
   webBaseUrl: string;
+  googleReviewUrl?: string;
   now?: Date;
 }
 
@@ -107,6 +109,19 @@ export async function runEmailDripBatch(deps: EmailDripDeps): Promise<EmailDripS
 
     const verifiedMs = acc.emailVerifiedAt ? new Date(acc.emailVerifiedAt).getTime() : 0;
     const daysSinceVerified = verifiedMs > 0 ? (now.getTime() - verifiedMs) / (24 * 60 * 60 * 1000) : 0;
+    if (daysSinceVerified >= 2 && acc.comparisonsCount >= 1) {
+      candidates.push({
+        campaignKey: 'review_request',
+        build: () =>
+          buildReviewRequestEmail({
+            totalSavedCents: acc.totalSavedCents,
+            webBaseUrl: webBase,
+            googleReviewUrl: deps.googleReviewUrl,
+            unsubscribeUrl,
+          }),
+      });
+    }
+
     if (acc.marketingOptIn && daysSinceVerified >= 7) {
       const weekCampaign = `weekly_${getIsoWeekKey(now)}`;
       candidates.push({

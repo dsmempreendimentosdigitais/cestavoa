@@ -368,3 +368,95 @@ export function buildWeeklyPromoEmail(params: {
     headers: buildUnsubscribeHeaders(params.unsubscribeUrl),
   };
 }
+
+export function buildReviewRequestEmail(params: {
+  totalSavedCents: number;
+  webBaseUrl: string;
+  googleReviewUrl?: string;
+  unsubscribeUrl?: string;
+}): EmailMessage {
+  const savedInfo =
+    params.totalSavedCents > 0
+      ? `Você já identificou <strong>${brl(params.totalSavedCents)}</strong> em economia nas suas listas.`
+      : 'Sua opinião ajuda outros moradores de BH a economizar toda semana no supermercado.';
+
+  const googleBtn = params.googleReviewUrl
+    ? `<a href="${params.googleReviewUrl}" style="display:inline-block;margin-left:8px;background:#FFFDF9;color:#14532D;border:1px solid #15803D;text-decoration:none;font-weight:700;font-size:13px;padding:11px 16px;border-radius:10px;">Avaliar no Google →</a>`
+    : '';
+
+  const html = wrapEmailLayout({
+    title: 'Como foi sua experiência no Cestavoa?',
+    preheader: 'Leva 15 segundos: dê sua nota em estrelas e conte o que podemos melhorar.',
+    webBaseUrl: params.webBaseUrl,
+    unsubscribeUrl: params.unsubscribeUrl,
+    bodyHtml: `
+      <h1 style="margin:0 0 10px;font-size:19px;color:#14532D;">O que você achou do Cestavoa?</h1>
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.5;color:#44403C;">
+        ${savedInfo}
+      </p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#44403C;">
+        Queremos saber sua opinião sincera: avalie o site com estrelas e deixe um comentário rápido para melhorar os preços e mercados de BH para você.
+      </p>
+      <div>
+        <a href="${params.webBaseUrl}/#avaliar" style="display:inline-block;background:#15803D;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:14px;padding:12px 20px;border-radius:10px;">
+          Avaliar no site (5 estrelas) →
+        </a>
+        ${googleBtn}
+      </div>
+    `,
+  });
+
+  return {
+    to: '',
+    subject: 'Sua opinião sobre o Cestavoa (leva 15 segundos)',
+    html,
+    text: `O que achou do Cestavoa? Avalie com estrelas e comente em ${params.webBaseUrl}/#avaliar${
+      params.googleReviewUrl ? ` ou no Google: ${params.googleReviewUrl}` : ''
+    }`,
+    headers: buildUnsubscribeHeaders(params.unsubscribeUrl),
+  };
+}
+
+export function buildSupportNotificationEmail(params: {
+  name: string | null;
+  email: string;
+  category: string;
+  message: string;
+  adminUrl: string;
+}): EmailMessage {
+  const catLabel =
+    params.category === 'sugestao'
+      ? 'Sugestão'
+      : params.category === 'reclamacao'
+        ? 'Reclamação'
+        : 'Dúvida';
+  const esc = (s: string) =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+  const html = wrapEmailLayout({
+    title: `[Suporte Cestavoa] ${catLabel} de ${params.email}`,
+    preheader: `${catLabel} enviada pelo site cestavoa.com.br.`,
+    webBaseUrl: params.adminUrl,
+    bodyHtml: `
+      <h1 style="margin:0 0 10px;font-size:18px;color:#14532D;">Nova mensagem pelo site (${catLabel})</h1>
+      <p style="margin:0 0 8px;font-size:13px;color:#44403C;">
+        <strong>Remetente:</strong> ${esc(params.name || 'Não informado')} &lt;${esc(params.email)}&gt;
+      </p>
+      <div style="background:#FAF8F4;border:1px solid #E7E2D8;border-radius:12px;padding:14px;margin:12px 0;font-size:14px;line-height:1.5;color:#1C1917;white-space:pre-wrap;">${esc(params.message)}</div>
+      <a href="${params.adminUrl}" style="display:inline-block;background:#15803D;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:13px;padding:10px 16px;border-radius:10px;">
+        Abrir Painel Administrativo →
+      </a>
+    `,
+  });
+
+  return {
+    to: '',
+    replyTo: params.email,
+    subject: `[Cestavoa ${catLabel}] Mensagem de ${params.name || params.email}`,
+    html,
+    text: `Nova mensagem (${catLabel}) de ${params.name || 'Cliente'} <${params.email}>:\n\n${params.message}\n\nPainel: ${params.adminUrl}`,
+  };
+}

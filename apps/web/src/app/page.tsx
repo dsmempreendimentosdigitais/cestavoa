@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { UpgradeModal, type AccountStatus } from '../components/UpgradeModal';
+import { FeedbackSection } from '../components/FeedbackSection';
 
 type StoreId = 'atacadao' | 'apoio' | 'supernosso';
 type ThemeId = 'creme' | 'esmeralda' | 'noturno';
@@ -674,6 +675,45 @@ export default function HomePage() {
 
     const token = window.localStorage.getItem('cestavoa_session_token');
     if (token) setSessionToken(token);
+
+    try {
+      const cachedAccRaw = window.localStorage.getItem('cestavoa_account_status');
+      if (cachedAccRaw) {
+        const parsedAcc = JSON.parse(cachedAccRaw) as AccountStatus;
+        if (parsedAcc && parsedAcc.accountId) {
+          setAccountStatus(parsedAcc);
+        }
+      }
+    } catch {
+      // ignora cache de conta inválido
+    }
+
+    try {
+      const lastRaw = window.localStorage.getItem('cestavoa_last_comparison');
+      if (lastRaw) {
+        const parsedLast = JSON.parse(lastRaw) as {
+          cep?: string;
+          rawText?: string;
+          result?: ComparisonPayload;
+          selectedStoreId?: StoreId | null;
+          offlineDemo?: boolean;
+        };
+        if (parsedLast.cep) setCep(parsedLast.cep);
+        if (parsedLast.rawText) setRawText(parsedLast.rawText);
+        if (parsedLast.result?.stores?.length) {
+          setResult(parsedLast.result);
+          setSelectedStoreId(
+            parsedLast.selectedStoreId ?? parsedLast.result.stores[0]?.storeId ?? null
+          );
+          if (typeof parsedLast.offlineDemo === 'boolean') {
+            setOfflineDemo(parsedLast.offlineDemo);
+          }
+        }
+      }
+    } catch {
+      // ignora cache de comparação inválido
+    }
+
     setMounted(true);
 
     const savedCentsRaw = Number(window.localStorage.getItem('cestavoa_total_saved_cents') ?? '0');
@@ -693,17 +733,30 @@ export default function HomePage() {
       // ignora histórico inválido
     }
 
-    fetch(`${apiBase}/v1/account/status`, {
-      headers: {
-        'x-cestavoa-client': cid,
-        ...(token ? { 'x-cestavoa-session': token } : {}),
-        ...(email ? { 'x-cestavoa-email': email } : {}),
-      },
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { status?: AccountStatus } | null) => {
+    const syncAccountStatus = async (attempt = 0): Promise<void> => {
+      try {
+        const r = await fetch(`${apiBase}/v1/account/status`, {
+          headers: {
+            'x-cestavoa-client': cid!,
+            ...(token ? { 'x-cestavoa-session': token } : {}),
+            ...(email ? { 'x-cestavoa-email': email } : {}),
+          },
+        });
+        if (!r.ok) {
+          if (attempt < 1) {
+            window.setTimeout(() => void syncAccountStatus(attempt + 1), 2500);
+          }
+          return;
+        }
+        const data = (await r.json()) as { status?: AccountStatus };
+        setOfflineDemo(false);
         if (data?.status) {
           setAccountStatus(data.status);
+          window.localStorage.setItem('cestavoa_account_status', JSON.stringify(data.status));
+          if (data.status.email) {
+            setSavedEmail(data.status.email);
+            window.localStorage.setItem('cestavoa_email', data.status.email);
+          }
           if (data.status.totalSavedCents > savedCentsRaw) {
             window.localStorage.setItem(
               'cestavoa_total_saved_cents',
@@ -712,9 +765,58 @@ export default function HomePage() {
             setLocalSavedCents(data.status.totalSavedCents);
           }
         }
-      })
-      .catch(() => undefined);
+      } catch {
+        if (attempt < 1) {
+          window.setTimeout(() => void syncAccountStatus(attempt + 1), 2500);
+        }
+      }
+    };
+    void syncAccountStatus();
+
+    try {
+      if (!window.sessionStorage.getItem('cestavoa_visit_logged')) {
+        window.sessionStorage.setItem('cestavoa_visit_logged', '1');
+        fetch(`${apiBase}/v1/analytics/visit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-cestavoa-client': cid,
+          },
+          body: JSON.stringify({
+            path: window.location.pathname,
+            referrer: document.referrer || undefined,
+          }),
+        }).catch(() => undefined);
+      }
+    } catch {
+      // ignora erro de analytics
+    }
   }, [apiBase]);
+
+  useEffect(() => {
+    if (!mounted) return;
+    try {
+      if (accountStatus.accountId && accountStatus.accountId !== 'local') {
+        window.localStorage.setItem('cestavoa_account_status', JSON.stringify(accountStatus));
+      }
+    } catch {
+      // ignora quota
+    }
+  }, [mounted, accountStatus]);
+
+  useEffect(() => {
+    if (!mounted) return;
+    try {
+      if (result.comparisonId !== 'demo-local' || rawText !== PRESETS.semana.text) {
+        window.localStorage.setItem(
+          'cestavoa_last_comparison',
+          JSON.stringify({ cep, rawText, result, selectedStoreId, offlineDemo })
+        );
+      }
+    } catch {
+      // ignora quota
+    }
+  }, [mounted, cep, rawText, result, selectedStoreId, offlineDemo]);
 
   useEffect(() => {
     if (!loading) return;
@@ -759,6 +861,7 @@ export default function HomePage() {
     }
     window.localStorage.removeItem('cestavoa_session_token');
     window.localStorage.removeItem('cestavoa_email');
+    window.localStorage.removeItem('cestavoa_account_status');
     setSessionToken(null);
     setSavedEmail(null);
     fetch(`${apiBase}/v1/account/status`, {
@@ -2127,6 +2230,20 @@ export default function HomePage() {
             </p>
           </div>
         </section>
+
+        <FeedbackSection
+          theme={theme}
+          tableHeadBg={theme.tableHeadBg}
+          apiBase={apiBase}
+          accountStatus={accountStatus}
+          savedEmail={savedEmail}
+          buildAuthHeaders={() => buildAuthHeaders()}
+          onRequireLogin={() => {
+            setUpgradeBlockMessage(null);
+            setUpgradeModalMode('auth');
+            setUpgradeModalOpen(true);
+          }}
+        />
       </main>
 
       <UpgradeModal

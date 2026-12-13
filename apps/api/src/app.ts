@@ -23,10 +23,16 @@ import {
 } from './services/account.js';
 import {
   buildOtpEmail,
+  buildSupportNotificationEmail,
   buildTrialWelcomeEmail,
   createResendEmailSender,
   type EmailSender,
 } from './services/email.js';
+import {
+  createAdminToken,
+  verifyAdminLogin,
+  verifyAdminToken,
+} from './services/adminAuth.js';
 import { runEmailDripBatch } from './services/drip.js';
 import {
   formatComparisonWhatsAppMessage,
@@ -40,6 +46,10 @@ export interface AppDependencies {
   publicBaseUrl?: string;
   webBaseUrl?: string;
   cronSecret?: string;
+  adminEmail?: string;
+  adminPassword?: string;
+  supportEmail?: string;
+  googleReviewUrl?: string;
   emailSender?: EmailSender;
   delayMs?: number;
   waAppSecret?: string;
@@ -117,6 +127,33 @@ const authVerifyCodeSchema = z.object({
   marketingOptIn: z.boolean().optional(),
 });
 
+const visitSchema = z.object({
+  path: z.string().max(120).optional(),
+  referrer: z.string().max(300).optional(),
+});
+
+const reviewCreateSchema = z.object({
+  authorName: z.string().trim().max(60).optional(),
+  rating: z.number().int().min(1).max(5),
+  comment: z.string().trim().max(500).optional(),
+});
+
+const supportCreateSchema = z.object({
+  email: z.string().email(),
+  name: z.string().trim().max(80).optional(),
+  category: z.enum(['duvida', 'sugestao', 'reclamacao']).default('duvida'),
+  message: z.string().trim().min(5).max(1500),
+});
+
+const adminLoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+
+const reviewToggleSchema = z.object({
+  approved: z.boolean(),
+});
+
 async function defaultWaSender(to: string, body: string): Promise<void> {
   const token = process.env.WA_TOKEN;
   const phoneId = process.env.WA_PHONE_ID;
@@ -164,6 +201,7 @@ export function createApp(deps: AppDependencies = {}) {
         'x-cestavoa-email',
         'x-cestavoa-session',
         'x-cron-secret',
+        'x-admin-token',
       ],
       allowMethods: ['GET', 'POST', 'OPTIONS'],
     })
@@ -404,8 +442,159 @@ export function createApp(deps: AppDependencies = {}) {
       emailSender,
       publicBaseUrl: publicBase,
       webBaseUrl: webBase,
+      googleReviewUrl: deps.googleReviewUrl ?? process.env.GOOGLE_REVIEW_URL,
     });
     return c.json({ ok: true, ...summary });
+  });
+
+  app.post('/v1/analytics/visit', async (c) => {
+    const json = await c.req.json().catch(() => ({}));
+    const parsed = visitSchema.safeParse(json);
+    const data = parsed.success ? parsed.data : {};
+    await repo.recordPageVisit({
+      path: data.path ?? '/',
+      clientId: c.req.header('x-cestavoa-client') ?? null,
+      referrer: data.referrer ?? null,
+    });
+    return c.json({ ok: true });
+  });
+
+  app.get('/v1/reviews', async (c) => {
+    const out = await repo.listApprovedReviews(20);
+    return c.json(out);
+  });
+
+  app.post('/v1/reviews', async (c) => {
+    const identity = await extractIdentity(c);
+    const status = await buildAccountStatus(repo, identity);
+    if (!status.authenticated || !status.email) {
+      return c.json({ error: 'Entre com seu e-mail para enviar uma avaliação.' }, 401);
+    }
+
+    const json = await c.req.json().catch(() => null);
+    const parsed = reviewCreateSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Escolha uma nota de 1 a 5 estrelas.' }, 400);
+    }
+
+    const review = await repo.createSiteReview({
+      accountKey: status.accountId,
+      email: status.email,
+      authorName: parsed.data.authorName ?? null,
+      rating: parsed.data.rating,
+      comment: parsed.data.comment ?? null,
+    });
+    return c.json({ ok: true, review }, 201);
+  });
+
+  app.post('/v1/support', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = supportCreateSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json(
+        { error: 'Informe seu e-mail e uma mensagem (mínimo de 5 caracteres).' },
+        400
+      );
+    }
+
+    const identity = await extractIdentity(c, undefined, parsed.data.email);
+    const created = await repo.createSupportMessage({
+      accountKey: identity.accountKey,
+      email: parsed.data.email,
+      name: parsed.data.name ?? null,
+      category: parsed.data.category,
+      message: parsed.data.message,
+    });
+
+    const supportDest = (
+      deps.supportEmail ??
+      process.env.SUPPORT_EMAIL ??
+      'cestavoa@gmail.com'
+    ).trim();
+
+    if (emailSender.isConfigured() && supportDest) {
+      const msg = {
+        ...buildSupportNotificationEmail({
+          name: parsed.data.name ?? null,
+          email: parsed.data.email,
+          category: parsed.data.category,
+          message: parsed.data.message,
+          adminUrl: `${webBase}/admin`,
+        }),
+        to: supportDest,
+      };
+      await emailSender.send(msg).catch(() => undefined);
+    }
+
+    return c.json({
+      ok: true,
+      id: created.id,
+      message: `Mensagem recebida! Responderemos no seu e-mail (${parsed.data.email}) e também pelo nosso painel.`,
+    });
+  });
+
+  const adminOpts = {
+    adminEmail: deps.adminEmail,
+    adminPassword: deps.adminPassword,
+  };
+
+  app.post('/v1/admin/login', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = adminLoginSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Informe e-mail e senha de administrador.' }, 400);
+    }
+
+    const check = verifyAdminLogin(parsed.data.email, parsed.data.password, adminOpts);
+    if (!check.ok) {
+      if (!check.configured) {
+        return c.json(
+          { error: 'ADMIN_PASSWORD não configurada no servidor.' },
+          503
+        );
+      }
+      return c.json({ error: 'E-mail ou senha inválidos.' }, 401);
+    }
+
+    const token = createAdminToken(check.email, adminOpts);
+    return c.json({ ok: true, token, email: check.email });
+  });
+
+  app.get('/v1/admin/dashboard', async (c) => {
+    const token = c.req.header('x-admin-token')?.trim() ?? '';
+    const verified = token ? verifyAdminToken(token, adminOpts) : null;
+    if (!verified) {
+      return c.json({ error: 'Sessão administrativa inválida ou expirada.' }, 401);
+    }
+    const metrics = await repo.getAdminDashboardMetrics();
+    return c.json({ ok: true, adminEmail: verified.email, metrics });
+  });
+
+  app.post('/v1/admin/support/:id/resolve', async (c) => {
+    const token = c.req.header('x-admin-token')?.trim() ?? '';
+    const verified = token ? verifyAdminToken(token, adminOpts) : null;
+    if (!verified) {
+      return c.json({ error: 'Não autorizado.' }, 401);
+    }
+    const id = c.req.param('id');
+    const ok = await repo.resolveSupportMessage(id);
+    return c.json({ ok }, ok ? 200 : 404);
+  });
+
+  app.post('/v1/admin/reviews/:id/toggle', async (c) => {
+    const token = c.req.header('x-admin-token')?.trim() ?? '';
+    const verified = token ? verifyAdminToken(token, adminOpts) : null;
+    if (!verified) {
+      return c.json({ error: 'Não autorizado.' }, 401);
+    }
+    const json = await c.req.json().catch(() => null);
+    const parsed = reviewToggleSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Informe { approved: boolean }.' }, 400);
+    }
+    const id = c.req.param('id');
+    const ok = await repo.toggleReviewApproved(id, parsed.data.approved);
+    return c.json({ ok }, ok ? 200 : 404);
   });
 
   app.post('/v1/account/trial', async (c) => {
