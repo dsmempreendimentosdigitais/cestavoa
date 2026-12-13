@@ -119,6 +119,7 @@ const upgradeIntentSchema = z.object({
 const authRequestCodeSchema = z.object({
   email: z.string().email(),
   marketingOptIn: z.boolean().optional(),
+  intent: z.enum(['trial', 'login']).optional(),
 });
 
 const authVerifyCodeSchema = z.object({
@@ -266,13 +267,54 @@ export function createApp(deps: AppDependencies = {}) {
       return c.json({ error: 'Informe um e-mail válido para receber o código.' }, 400);
     }
 
+    const intent = parsed.data.intent ?? 'login';
+    const existing = await repo.findAccountByEmail(email);
+    const trialAlreadyUsed = Boolean(existing?.trialStartedAt);
+    const alreadyRegistered = Boolean(
+      existing && (existing.emailVerifiedAt || existing.trialStartedAt)
+    );
+    const nowMs = Date.now();
+    const trialEndMs = existing?.trialEndsAt ? new Date(existing.trialEndsAt).getTime() : 0;
+    const trialActive = trialEndMs > nowMs;
+    const trialDaysRemaining = trialActive
+      ? Math.max(1, Math.ceil((trialEndMs - nowMs) / (24 * 60 * 60 * 1000)))
+      : 0;
+
+    if (intent === 'trial' && (trialAlreadyUsed || alreadyRegistered)) {
+      return c.json(
+        {
+          ok: false,
+          code: 'ALREADY_REGISTERED',
+          alreadyRegistered: true,
+          trialAlreadyUsed,
+          trialActive,
+          trialDaysRemaining,
+          error: trialActive
+            ? `Você já tem cadastro com ${email} e seus 7 dias grátis ainda estão ativos (${trialDaysRemaining} ${
+                trialDaysRemaining === 1 ? 'dia restante' : 'dias restantes'
+              }). Solicite o código para entrar novamente na sua conta.`
+            : `Você já tem cadastro com ${email}! Os 7 dias grátis só podem ser ativados uma vez por conta. Solicite o código para entrar novamente na sua conta.`,
+        },
+        409
+      );
+    }
+
     const code = generateOtpCode();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     const marketingOptIn = Boolean(parsed.data.marketingOptIn);
     await repo.createAuthCode(email, hashOtpCode(email, code), marketingOptIn, expiresAt);
 
+    const emailMode: 'login' | 'trial' =
+      alreadyRegistered || intent === 'login' ? 'login' : 'trial';
+    const okMessage = alreadyRegistered
+      ? `Enviamos um código de login de 6 dígitos para ${email}.`
+      : `Enviamos um código de 6 dígitos para ${email}.`;
+
     if (emailSender.isConfigured()) {
-      const msg = { ...buildOtpEmail({ code, webBaseUrl: webBase }), to: email };
+      const msg = {
+        ...buildOtpEmail({ code, webBaseUrl: webBase, mode: emailMode }),
+        to: email,
+      };
       const sent = await emailSender.send(msg);
       if (!sent.ok) {
         return c.json(
@@ -283,7 +325,9 @@ export function createApp(deps: AppDependencies = {}) {
       return c.json({
         ok: true,
         delivery: 'email',
-        message: `Enviamos um código de 6 dígitos para ${email}.`,
+        alreadyRegistered,
+        trialAlreadyUsed,
+        message: okMessage,
       });
     }
 
@@ -300,6 +344,8 @@ export function createApp(deps: AppDependencies = {}) {
     return c.json({
       ok: true,
       delivery: 'dev_preview',
+      alreadyRegistered,
+      trialAlreadyUsed,
       devCode: code,
       message: 'Modo desenvolvimento sem RESEND_API_KEY: use o código de teste exibido.',
     });

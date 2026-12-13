@@ -177,6 +177,7 @@ export interface Repository {
   saveList(userId: string, name: string, rawText: string): Promise<SavedListRecord>;
   getLists(userId: string): Promise<SavedListRecord[]>;
   markWebhookProcessed(messageId: string): Promise<boolean>;
+  findAccountByEmail(email: string): Promise<AccountRecord | null>;
   getOrCreateAccount(accountKey: string, email?: string | null): Promise<AccountRecord>;
   activateTrial(
     email: string,
@@ -371,6 +372,13 @@ export class InMemoryRepository implements Repository {
     if (this.webhookIds.has(messageId)) return false;
     this.webhookIds.add(messageId);
     return true;
+  }
+
+  async findAccountByEmail(email: string): Promise<AccountRecord | null> {
+    const clean = email.trim().toLowerCase();
+    if (!clean) return null;
+    const found = this.accounts.get(`email:${clean}`);
+    return found ? { ...found } : null;
   }
 
   async getOrCreateAccount(accountKey: string, email?: string | null): Promise<AccountRecord> {
@@ -997,6 +1005,20 @@ export class SupabaseRepository implements Repository {
       marketingOptInAt: (row.marketing_opt_in_at as string | null) ?? null,
       unsubscribeToken: (row.unsubscribe_token as string | null) ?? null,
     };
+  }
+
+  async findAccountByEmail(email: string): Promise<AccountRecord | null> {
+    const clean = email.trim().toLowerCase();
+    if (!clean) return null;
+    const { data, error } = await this.client
+      .from('accounts')
+      .select('*')
+      .eq('account_key', `email:${clean}`)
+      .maybeSingle();
+
+    if (error) return this.fallback.findAccountByEmail(clean);
+    if (!data) return null;
+    return this.mapAccountRow(data as Record<string, unknown>);
   }
 
   async getOrCreateAccount(accountKey: string, email?: string | null): Promise<AccountRecord> {

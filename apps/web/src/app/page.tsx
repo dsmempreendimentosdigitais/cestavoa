@@ -637,8 +637,10 @@ export default function HomePage() {
   const [localSavedCents, setLocalSavedCents] = useState(0);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
-  const [upgradeModalMode, setUpgradeModalMode] = useState<'auth' | 'plans'>('auth');
+  const [upgradeModalMode, setUpgradeModalMode] = useState<'login' | 'trial' | 'plans'>('trial');
   const [upgradeBlockMessage, setUpgradeBlockMessage] = useState<string | null>(null);
+  const [lastLoggedOutEmail, setLastLoggedOutEmail] = useState<string | null>(null);
+  const [loggedOutBannerVisible, setLoggedOutBannerVisible] = useState(false);
   const [brandSearchItemId, setBrandSearchItemId] = useState<string | null>(null);
   const [brandSearchQuery, setBrandSearchQuery] = useState('');
   const [brandSearchLoading, setBrandSearchLoading] = useState(false);
@@ -853,6 +855,7 @@ export default function HomePage() {
   }
 
   async function handleLogout() {
+    const prevEmail = accountStatus.email ?? savedEmail;
     if (sessionToken) {
       await fetch(`${apiBase}/v1/auth/logout`, {
         method: 'POST',
@@ -864,6 +867,8 @@ export default function HomePage() {
     window.localStorage.removeItem('cestavoa_account_status');
     setSessionToken(null);
     setSavedEmail(null);
+    setLastLoggedOutEmail(prevEmail);
+    setLoggedOutBannerVisible(true);
     fetch(`${apiBase}/v1/account/status`, {
       headers: { 'x-cestavoa-client': clientId },
     })
@@ -977,6 +982,7 @@ export default function HomePage() {
           quotaBody.error ??
             'Você pode adicionar até 10 itens no plano gratuito e fazer até 2 comparações por mês.'
         );
+        setUpgradeModalMode(quotaBody.status?.trialUsed ? 'plans' : 'trial');
         setUpgradeModalOpen(true);
         setOfflineDemo(false);
         return;
@@ -1060,6 +1066,7 @@ export default function HomePage() {
             quotaBody.error ??
               'Você pode adicionar até 10 itens no plano gratuito e fazer até 2 comparações por mês.'
           );
+          setUpgradeModalMode(quotaBody.status?.trialUsed ? 'plans' : 'trial');
           setUpgradeModalOpen(true);
           setOfflineDemo(false);
           return;
@@ -1378,7 +1385,7 @@ export default function HomePage() {
                     type="button"
                     onClick={() => {
                       setUpgradeBlockMessage(null);
-                      setUpgradeModalMode('auth');
+                      setUpgradeModalMode('trial');
                       setUpgradeModalOpen(true);
                     }}
                     className={`px-2.5 py-1 rounded-lg font-bold transition ${theme.winnerButton}`}
@@ -1413,7 +1420,7 @@ export default function HomePage() {
                 type="button"
                 onClick={() => {
                   setUpgradeBlockMessage(null);
-                  setUpgradeModalMode('auth');
+                  setUpgradeModalMode('login');
                   setUpgradeModalOpen(true);
                 }}
                 className={`px-3 py-1 rounded-lg border font-semibold transition ${theme.presetBtn}`}
@@ -1435,6 +1442,37 @@ export default function HomePage() {
             </button>
           </div>
         </div>
+
+        {!accountStatus.authenticated && loggedOutBannerVisible && (
+          <div
+            className={`rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${theme.border} ${theme.cardBg}`}
+          >
+            <div className={theme.textSecondary}>
+              Você saiu da conta{lastLoggedOutEmail ? ` (${lastLoggedOutEmail})` : ''}. Quer voltar
+              com seu plano e histórico?
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUpgradeBlockMessage(null);
+                  setUpgradeModalMode('login');
+                  setUpgradeModalOpen(true);
+                }}
+                className={`px-3 py-1 rounded-lg font-bold transition cursor-pointer ${theme.winnerButton}`}
+              >
+                Entrar novamente →
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoggedOutBannerVisible(false)}
+                className={`px-2.5 py-1 rounded-lg border font-semibold transition cursor-pointer ${theme.presetBtn}`}
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Hero + Input (esquerda) e Resultados (direita) */}
         <section className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
@@ -1519,6 +1557,7 @@ export default function HomePage() {
                           setUpgradeBlockMessage(
                             `Sua lista tem ${liveItemCount} itens. No plano gratuito o limite é de até 10 itens e 2 comparações por mês.`
                           );
+                          setUpgradeModalMode('trial');
                           setUpgradeModalOpen(true);
                         }}
                         className="px-2.5 py-1 rounded-lg font-bold bg-[#15803D] text-white"
@@ -1531,6 +1570,7 @@ export default function HomePage() {
                           setUpgradeBlockMessage(
                             `Libere esta lista de ${liveItemCount} itens por R$ 2,90 via Pix ou ative 7 dias grátis.`
                           );
+                          setUpgradeModalMode('plans');
                           setUpgradeModalOpen(true);
                         }}
                         className="px-2.5 py-1 rounded-lg font-bold bg-white/80 text-[#92400E] border border-[#F59E0B]"
@@ -2195,6 +2235,7 @@ export default function HomePage() {
                             setUpgradeBlockMessage(
                               'A divisão automática em 2 mercados faz parte dos 7 dias grátis, Plano Pro (R$ 9,90/mês) ou Pix avulso (R$ 2,90).'
                             );
+                            setUpgradeModalMode(accountStatus.trialUsed ? 'plans' : 'trial');
                             setUpgradeModalOpen(true);
                           }}
                           className={`inline-flex items-center justify-center w-full px-3 py-2 rounded-lg border text-xs font-bold transition ${theme.presetBtn}`}
@@ -2212,6 +2253,7 @@ export default function HomePage() {
                       setUpgradeBlockMessage(
                         'Desbloqueie os 2 carrinhos divididos ativando os 7 dias grátis ou por R$ 2,90 no Pix.'
                       );
+                      setUpgradeModalMode(accountStatus.trialUsed ? 'plans' : 'trial');
                       setUpgradeModalOpen(true);
                     }}
                     className={`w-full py-2.5 rounded-xl text-xs font-bold transition ${theme.ctaPrimary}`}
@@ -2240,7 +2282,7 @@ export default function HomePage() {
           buildAuthHeaders={() => buildAuthHeaders()}
           onRequireLogin={() => {
             setUpgradeBlockMessage(null);
-            setUpgradeModalMode('auth');
+            setUpgradeModalMode('login');
             setUpgradeModalOpen(true);
           }}
         />
@@ -2258,6 +2300,7 @@ export default function HomePage() {
         savedEmail={savedEmail}
         sessionToken={sessionToken}
         initialMode={upgradeModalMode}
+        prefillEmail={lastLoggedOutEmail}
         onAuthenticated={(nextStatus, email, nextSessionToken) => {
           setSavedEmail(email);
           setSessionToken(nextSessionToken);
@@ -2265,6 +2308,8 @@ export default function HomePage() {
           window.localStorage.setItem('cestavoa_session_token', nextSessionToken);
           setAccountStatus(nextStatus);
           setUpgradeBlockMessage(null);
+          setLoggedOutBannerVisible(false);
+          setLastLoggedOutEmail(null);
         }}
       />
     </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export type PlanTier = 'trial' | 'free' | 'pro';
 export type UpgradePlanChoice = 'pro_monthly' | 'pro_yearly' | 'pix_single';
@@ -53,7 +53,8 @@ interface UpgradeModalProps {
   clientId: string;
   savedEmail: string | null;
   sessionToken: string | null;
-  initialMode?: 'auth' | 'plans';
+  initialMode?: 'login' | 'trial' | 'plans';
+  prefillEmail?: string | null;
   onAuthenticated: (
     status: AccountStatus,
     email: string,
@@ -77,9 +78,16 @@ export function UpgradeModal({
   clientId,
   savedEmail,
   sessionToken,
+  initialMode = 'trial',
+  prefillEmail = null,
   onAuthenticated,
 }: UpgradeModalProps) {
-  const [emailInput, setEmailInput] = useState(savedEmail ?? accountStatus.email ?? '');
+  const [authTab, setAuthTab] = useState<'login' | 'trial'>(
+    initialMode === 'login' ? 'login' : 'trial'
+  );
+  const [emailInput, setEmailInput] = useState(
+    savedEmail ?? accountStatus.email ?? prefillEmail ?? ''
+  );
   const [marketingOptIn, setMarketingOptIn] = useState(true);
   const [otpStep, setOtpStep] = useState<'email' | 'code'>('email');
   const [otpCode, setOtpCode] = useState('');
@@ -87,14 +95,35 @@ export function UpgradeModal({
   const [submitting, setSubmitting] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [alreadyRegisteredNotice, setAlreadyRegisteredNotice] = useState<{
+    email: string;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setAuthTab(initialMode === 'login' ? 'login' : 'trial');
+    setOtpStep('email');
+    setOtpCode('');
+    setDevPreviewCode(null);
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setAlreadyRegisteredNotice(null);
+    const nextEmail = savedEmail ?? accountStatus.email ?? prefillEmail ?? '';
+    if (nextEmail) {
+      setEmailInput(nextEmail);
+    }
+  }, [open, initialMode, savedEmail, accountStatus.email, prefillEmail]);
 
   if (!open) return null;
 
   const shownSavings = Math.max(currentSavingsCents, accountStatus.totalSavedCents);
 
-  async function handleRequestCode(e?: React.FormEvent) {
-    e?.preventDefault();
-    const cleanEmail = emailInput.trim().toLowerCase();
+  async function requestCodeForIntent(
+    targetIntent: 'login' | 'trial',
+    overrideEmail?: string
+  ) {
+    const cleanEmail = (overrideEmail ?? emailInput).trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setErrorMsg('Informe um e-mail válido para receber o código de 6 dígitos.');
       return;
@@ -104,6 +133,7 @@ export function UpgradeModal({
     setErrorMsg(null);
     setFeedbackMsg(null);
     setDevPreviewCode(null);
+    setAlreadyRegisteredNotice(null);
 
     try {
       const res = await fetch(`${apiBase}/v1/auth/request-code`, {
@@ -114,16 +144,30 @@ export function UpgradeModal({
         },
         body: JSON.stringify({
           email: cleanEmail,
-          marketingOptIn,
+          marketingOptIn: targetIntent === 'trial' ? marketingOptIn : false,
+          intent: targetIntent,
         }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
+        code?: string;
+        alreadyRegistered?: boolean;
+        trialAlreadyUsed?: boolean;
         delivery?: 'email' | 'dev_preview';
         devCode?: string;
         message?: string;
         error?: string;
       };
+      if (res.status === 409 || data.code === 'ALREADY_REGISTERED') {
+        setAlreadyRegisteredNotice({
+          email: cleanEmail,
+          message:
+            data.error ??
+            'Você já tem cadastro com este e-mail! Os 7 dias grátis só podem ser ativados uma vez por conta. Solicite o código para entrar novamente na sua conta.',
+        });
+        setOtpStep('email');
+        return;
+      }
       if (!res.ok || !data.ok) {
         setErrorMsg(data.error ?? 'Não foi possível enviar o código agora.');
         return;
@@ -132,6 +176,7 @@ export function UpgradeModal({
       if (data.devCode) {
         setDevPreviewCode(data.devCode);
       }
+      setAuthTab(targetIntent);
       setOtpStep('code');
       setOtpCode('');
       setFeedbackMsg(
@@ -142,6 +187,11 @@ export function UpgradeModal({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleRequestCode(e?: React.FormEvent) {
+    e?.preventDefault();
+    await requestCodeForIntent(authTab);
   }
 
   async function handleVerifyCode(e: React.FormEvent) {
@@ -265,7 +315,9 @@ export function UpgradeModal({
               Conta &amp; Planos Cestavoa
             </span>
             <h2 className="text-lg font-extrabold mt-1">
-              Desbloqueie listas ilimitadas e divisão em 2 mercados
+              {!accountStatus.authenticated && authTab === 'login'
+                ? 'Entre na sua conta Cestavoa'
+                : 'Desbloqueie listas ilimitadas e divisão em 2 mercados'}
             </h2>
           </div>
           <button
@@ -301,102 +353,214 @@ export function UpgradeModal({
         </div>
 
         {!accountStatus.authenticated ? (
-          otpStep === 'email' ? (
-            <form
-              onSubmit={handleRequestCode}
-              className={`rounded-xl border p-3.5 space-y-2.5 ${theme.border}`}
+          <div className={`rounded-xl border p-3.5 space-y-3 ${theme.border}`}>
+            <div
+              className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${theme.border}`}
+              role="tablist"
+              aria-label="Escolha entre entrar na conta ou ativar 7 dias grátis"
             >
-              <div className="font-bold text-sm">
-                1. Entre com seu e-mail e ative 7 dias grátis com acesso total
-              </div>
-              <p className={`text-xs ${theme.textMuted}`}>
-                Enviaremos um código de 6 dígitos para confirmar seu e-mail (sem precisar criar
-                senha) e liberar suas listas na hora.
-              </p>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="email"
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="seu@email.com"
-                  className={`flex-1 rounded-xl border px-3 py-2 text-xs ${theme.inputBg}`}
-                />
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-60 ${theme.winnerButton}`}
-                >
-                  {submitting ? 'Enviando...' : 'Enviar código →'}
-                </button>
-              </div>
-              <label className={`flex items-start gap-2 text-xs cursor-pointer select-none ${theme.textSecondary}`}>
-                <input
-                  type="checkbox"
-                  checked={marketingOptIn}
-                  onChange={(e) => setMarketingOptIn(e.target.checked)}
-                  className="mt-0.5 rounded accent-[#15803D]"
-                />
-                <span>
-                  Quero receber alertas de promoções e economia nos supermercados de BH por e-mail
-                  (posso descadastrar em 1 clique).
-                </span>
-              </label>
-            </form>
-          ) : (
-            <form
-              onSubmit={handleVerifyCode}
-              className={`rounded-xl border p-3.5 space-y-2.5 ${theme.border}`}
-            >
-              <div className="font-bold text-sm">
-                Digite o código de 6 dígitos enviado para {emailInput.trim().toLowerCase()}
-              </div>
-              {devPreviewCode && (
-                <div className="rounded-lg bg-[#FEF3C7] text-[#92400E] px-3 py-2 text-xs font-mono">
-                  Modo local sem Resend: código de teste <strong>{devPreviewCode}</strong>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authTab === 'login'}
+                onClick={() => {
+                  setAuthTab('login');
+                  setOtpStep('email');
+                  setOtpCode('');
+                  setErrorMsg(null);
+                  setFeedbackMsg(null);
+                  setAlreadyRegisteredNotice(null);
+                  setDevPreviewCode(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  authTab === 'login' ? theme.winnerButton : theme.textSecondary
+                }`}
+              >
+                Entrar na minha conta
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authTab === 'trial'}
+                onClick={() => {
+                  setAuthTab('trial');
+                  setOtpStep('email');
+                  setOtpCode('');
+                  setErrorMsg(null);
+                  setFeedbackMsg(null);
+                  setAlreadyRegisteredNotice(null);
+                  setDevPreviewCode(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  authTab === 'trial' ? theme.winnerButton : theme.textSecondary
+                }`}
+              >
+                Ativar 7 dias grátis
+              </button>
+            </div>
+
+            {otpStep === 'email' ? (
+              <form onSubmit={handleRequestCode} className="space-y-2.5">
+                <div className="font-bold text-sm">
+                  {authTab === 'login'
+                    ? 'Entrar novamente na sua conta'
+                    : 'Ativar 7 dias grátis com acesso total'}
                 </div>
-              )}
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="000000"
-                  className={`flex-1 rounded-xl border px-3 py-2 text-sm font-mono tracking-widest text-center ${theme.inputBg}`}
-                />
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-60 ${theme.winnerButton}`}
-                >
-                  {submitting ? 'Confirmando...' : 'Confirmar código →'}
-                </button>
-              </div>
-              <div className={`flex items-center justify-between text-xs ${theme.textMuted}`}>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => handleRequestCode()}
-                  className="underline cursor-pointer"
-                >
-                  Reenviar código
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOtpStep('email');
-                    setOtpCode('');
-                    setErrorMsg(null);
-                    setFeedbackMsg(null);
-                  }}
-                  className="underline cursor-pointer"
-                >
-                  Trocar e-mail
-                </button>
-              </div>
-            </form>
-          )
+                <p className={`text-xs ${theme.textMuted}`}>
+                  {authTab === 'login'
+                    ? 'Informe o e-mail da sua conta para receber um código de 6 dígitos e entrar sem precisar de senha.'
+                    : 'Válido 1 vez por conta para novos cadastros. Enviaremos um código de 6 dígitos para confirmar seu e-mail.'}
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="email"
+                    value={emailInput}
+                    onChange={(e) => {
+                      setEmailInput(e.target.value);
+                      if (alreadyRegisteredNotice) setAlreadyRegisteredNotice(null);
+                    }}
+                    placeholder="seu@email.com"
+                    className={`flex-1 rounded-xl border px-3 py-2 text-xs ${theme.inputBg}`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-60 cursor-pointer ${theme.winnerButton}`}
+                  >
+                    {submitting
+                      ? 'Enviando...'
+                      : authTab === 'login'
+                        ? 'Solicitar código de login →'
+                        : 'Enviar código e ativar 7 dias →'}
+                  </button>
+                </div>
+
+                {alreadyRegisteredNotice && (
+                  <div className="rounded-xl border border-[#F59E0B] bg-[#FEF3C7] text-[#92400E] p-3 space-y-2 text-xs">
+                    <div className="font-bold">Você já tem cadastro no Cestavoa</div>
+                    <p className="leading-relaxed">{alreadyRegisteredNotice.message}</p>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        const targetEmail = alreadyRegisteredNotice.email;
+                        setAuthTab('login');
+                        setEmailInput(targetEmail);
+                        setAlreadyRegisteredNotice(null);
+                        void requestCodeForIntent('login', targetEmail);
+                      }}
+                      className={`w-full sm:w-auto px-3.5 py-2 rounded-lg text-xs font-bold transition disabled:opacity-60 cursor-pointer ${theme.winnerButton}`}
+                    >
+                      Solicitar código para entrar novamente →
+                    </button>
+                  </div>
+                )}
+
+                {authTab === 'trial' && (
+                  <label className={`flex items-start gap-2 text-xs cursor-pointer select-none ${theme.textSecondary}`}>
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => setMarketingOptIn(e.target.checked)}
+                      className="mt-0.5 rounded accent-[#15803D]"
+                    />
+                    <span>
+                      Quero receber alertas de promoções e economia nos supermercados de BH por e-mail
+                      (posso descadastrar em 1 clique).
+                    </span>
+                  </label>
+                )}
+
+                <div className={`text-xs pt-0.5 ${theme.textMuted}`}>
+                  {authTab === 'login' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('trial');
+                        setErrorMsg(null);
+                        setFeedbackMsg(null);
+                        setAlreadyRegisteredNotice(null);
+                      }}
+                      className="underline cursor-pointer"
+                    >
+                      Ainda não tem conta? Ativar 7 dias grátis
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('login');
+                        setErrorMsg(null);
+                        setFeedbackMsg(null);
+                        setAlreadyRegisteredNotice(null);
+                      }}
+                      className="underline cursor-pointer"
+                    >
+                      Já tem cadastro? Entrar na minha conta
+                    </button>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyCode} className="space-y-2.5">
+                <div className="font-bold text-sm">
+                  {authTab === 'login'
+                    ? `Digite o código de 6 dígitos para entrar em ${emailInput.trim().toLowerCase()}`
+                    : `Digite o código de 6 dígitos para ativar os 7 dias em ${emailInput.trim().toLowerCase()}`}
+                </div>
+                {devPreviewCode && (
+                  <div className="rounded-lg bg-[#FEF3C7] text-[#92400E] px-3 py-2 text-xs font-mono">
+                    Modo local sem Resend: código de teste <strong>{devPreviewCode}</strong>
+                  </div>
+                )}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className={`flex-1 rounded-xl border px-3 py-2 text-sm font-mono tracking-widest text-center ${theme.inputBg}`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-60 cursor-pointer ${theme.winnerButton}`}
+                  >
+                    {submitting
+                      ? 'Confirmando...'
+                      : authTab === 'login'
+                        ? 'Confirmar e entrar →'
+                        : 'Confirmar e ativar 7 dias →'}
+                  </button>
+                </div>
+                <div className={`flex items-center justify-between text-xs ${theme.textMuted}`}>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void requestCodeForIntent(authTab)}
+                    className="underline cursor-pointer"
+                  >
+                    Reenviar código
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtpStep('email');
+                      setOtpCode('');
+                      setErrorMsg(null);
+                      setFeedbackMsg(null);
+                      setAlreadyRegisteredNotice(null);
+                    }}
+                    className="underline cursor-pointer"
+                  >
+                    Trocar e-mail
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         ) : (
           <div className="rounded-xl bg-[#ECFDF5] border border-[#15803D]/30 px-3.5 py-2.5 text-xs text-[#14532D]">
             Conectado como <strong>{accountStatus.email}</strong>

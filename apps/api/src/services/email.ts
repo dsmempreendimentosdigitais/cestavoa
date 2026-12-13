@@ -146,15 +146,37 @@ function wrapEmailLayout(params: {
 </html>`;
 }
 
-export function buildOtpEmail(params: { code: string; webBaseUrl: string }): EmailMessage {
+export function buildOtpEmail(params: {
+  code: string;
+  webBaseUrl: string;
+  mode?: 'login' | 'trial';
+}): EmailMessage {
+  const isLogin = params.mode === 'login';
+  const title = isLogin
+    ? 'Seu código para entrar no Cestavoa'
+    : 'Seu código de acesso no Cestavoa';
+  const preheader = isLogin
+    ? `Código ${params.code} para entrar novamente na sua conta Cestavoa.`
+    : `Código ${params.code} para entrar e ativar seus 7 dias grátis.`;
+  const heading = isLogin ? 'Código para entrar na sua conta' : 'Seu código de acesso no Cestavoa';
+  const lead = isLogin
+    ? 'Digite o código abaixo no site para entrar novamente na sua conta Cestavoa com seu plano e histórico salvos:'
+    : 'Digite o código abaixo no site para confirmar seu e-mail, entrar na sua conta e liberar o seu acesso:';
+  const subject = isLogin
+    ? `Código para entrar no Cestavoa: ${params.code}`
+    : `Código de acesso Cestavoa: ${params.code}`;
+  const text = isLogin
+    ? `Seu código para entrar na sua conta Cestavoa é: ${params.code} (válido por 15 minutos). Acesse ${params.webBaseUrl}`
+    : `Seu código de acesso no Cestavoa é: ${params.code} (válido por 15 minutos). Acesse ${params.webBaseUrl}`;
+
   const html = wrapEmailLayout({
-    title: 'Seu código de acesso no Cestavoa',
-    preheader: `Código ${params.code} para entrar e ativar seus 7 dias grátis.`,
+    title,
+    preheader,
     webBaseUrl: params.webBaseUrl,
     bodyHtml: `
-      <h1 style="margin:0 0 10px;font-size:20px;color:#1C1917;">Seu código de acesso no Cestavoa</h1>
+      <h1 style="margin:0 0 10px;font-size:20px;color:#1C1917;">${heading}</h1>
       <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#44403C;">
-        Digite o código abaixo no site para confirmar seu e-mail, entrar na sua conta e liberar o seu acesso:
+        ${lead}
       </p>
       <div style="background:#ECFDF5;border:2px solid #15803D;border-radius:12px;padding:16px;text-align:center;margin-bottom:18px;">
         <span style="font-size:32px;font-weight:800;letter-spacing:6px;color:#14532D;font-family:monospace;">${params.code}</span>
@@ -167,9 +189,9 @@ export function buildOtpEmail(params: { code: string; webBaseUrl: string }): Ema
 
   return {
     to: '',
-    subject: `Código de acesso Cestavoa: ${params.code}`,
+    subject,
     html,
-    text: `Seu código de acesso no Cestavoa é: ${params.code} (válido por 15 minutos). Acesse ${params.webBaseUrl}`,
+    text,
   };
 }
 

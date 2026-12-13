@@ -1180,3 +1180,100 @@ test('Avaliações com estrelas, Suporte e Painel Admin (/admin) com login/senha
   assert.equal(dripSummary.details[0].campaignKey, 'review_request');
   assert.ok(sent[sent.length - 1].html.includes('https://g.page/r/cestavoa-test/review'));
 });
+
+test('Bloqueia segunda solicitação de 7 dias grátis para e-mail já cadastrado e libera login via código', async () => {
+  const { sender, sent } = createMockEmailSender();
+  const repo = new InMemoryRepository();
+  const app = createApp({
+    repo,
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    emailSender: sender,
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    delayMs: 0,
+  });
+
+  // 1. Primeira ativação dos 7 dias grátis com intent: 'trial'
+  const firstReq = await app.request('/v1/auth/request-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'samuel.mc85@gmail.com',
+      marketingOptIn: true,
+      intent: 'trial',
+    }),
+  });
+  assert.equal(firstReq.status, 200);
+  const firstCode = sent[0].text.match(/\b(\d{6})\b/)![1];
+
+  const firstVerify = await app.request('/v1/auth/verify-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'samuel.mc85@gmail.com', code: firstCode }),
+  });
+  assert.equal(firstVerify.status, 200);
+  const firstVerifyBody = (await firstVerify.json()) as any;
+  assert.equal(firstVerifyBody.trialJustActivated, true);
+  assert.equal(firstVerifyBody.alreadyUsed, false);
+  const originalTrialEndsAt = firstVerifyBody.status.trialEndsAt;
+  assert.ok(originalTrialEndsAt);
+
+  // OTP + D0 boas-vindas
+  const emailsBeforeRepeat = sent.length;
+  assert.equal(emailsBeforeRepeat, 2);
+
+  // Faz logout
+  await app.request('/v1/auth/logout', {
+    method: 'POST',
+    headers: { 'x-cestavoa-session': firstVerifyBody.sessionToken },
+  });
+
+  // 2. Tentativa de ativar 7 dias grátis novamente com o mesmo e-mail -> 409 ALREADY_REGISTERED e ZERO e-mails enviados
+  const repeatTrialReq = await app.request('/v1/auth/request-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'samuel.mc85@gmail.com',
+      marketingOptIn: true,
+      intent: 'trial',
+    }),
+  });
+  assert.equal(repeatTrialReq.status, 409);
+  const repeatTrialBody = (await repeatTrialReq.json()) as any;
+  assert.equal(repeatTrialBody.ok, false);
+  assert.equal(repeatTrialBody.code, 'ALREADY_REGISTERED');
+  assert.equal(repeatTrialBody.alreadyRegistered, true);
+  assert.equal(repeatTrialBody.trialAlreadyUsed, true);
+  assert.equal(repeatTrialBody.trialActive, true);
+  assert.equal(sent.length, emailsBeforeRepeat);
+
+  // 3. Solicitação de login para o mesmo e-mail -> 200 com assunto específico de login
+  const loginReq = await app.request('/v1/auth/request-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'samuel.mc85@gmail.com',
+      intent: 'login',
+    }),
+  });
+  assert.equal(loginReq.status, 200);
+  const loginReqBody = (await loginReq.json()) as any;
+  assert.equal(loginReqBody.alreadyRegistered, true);
+  assert.equal(sent.length, emailsBeforeRepeat + 1);
+  assert.ok(sent[sent.length - 1].subject.startsWith('Código para entrar no Cestavoa:'));
+
+  const loginCode = sent[sent.length - 1].text.match(/\b(\d{6})\b/)![1];
+  const loginVerify = await app.request('/v1/auth/verify-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'samuel.mc85@gmail.com', code: loginCode }),
+  });
+  assert.equal(loginVerify.status, 200);
+  const loginVerifyBody = (await loginVerify.json()) as any;
+  assert.equal(loginVerifyBody.trialJustActivated, false);
+  assert.equal(loginVerifyBody.alreadyUsed, true);
+  assert.equal(loginVerifyBody.status.trialEndsAt, originalTrialEndsAt);
+  // Não reenvia e-mail de boas-vindas D0
+  assert.equal(sent.length, emailsBeforeRepeat + 1);
+});
