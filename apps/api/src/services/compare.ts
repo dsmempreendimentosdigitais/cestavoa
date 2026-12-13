@@ -868,3 +868,101 @@ export async function searchBrandInComparison(
     comparison,
   };
 }
+
+export interface UpdateQuantityInput {
+  comparisonId: string;
+  itemId: string;
+  quantity: number;
+}
+
+/** Atualiza a quantidade de um item em todos os mercados sem refazer busca nem consumir cota. */
+export async function updateItemQuantityInComparison(
+  input: UpdateQuantityInput,
+  deps: CompareDependencies
+): Promise<ComparisonResponse> {
+  const comparison = await deps.repo.getComparison(input.comparisonId);
+  if (!comparison) {
+    throw new Error('Comparação não encontrada.');
+  }
+
+  const nextQty = Math.max(1, Math.min(50, Math.round(input.quantity)));
+  const stores = await deps.repo.getActiveStores();
+  const storeMap = new Map(stores.map((s) => [s.id, s]));
+  const adapterFactory = deps.adapterFactory ?? defaultAdapterFactory;
+  const publicBase = (
+    deps.publicBaseUrl ??
+    process.env.PUBLIC_BASE_URL ??
+    'http://localhost:3001'
+  ).replace(/\/$/, '');
+
+  let foundAny = false;
+  comparison.items = comparison.items.map((item) => {
+    if (item.id !== input.itemId) return item;
+    foundAny = true;
+    return {
+      ...item,
+      quantity: nextQty,
+      requestedSize: undefined,
+      requestedCount: undefined,
+    };
+  });
+
+  if (!foundAny) {
+    throw new Error('Item não encontrado nesta comparação.');
+  }
+
+  for (const storeRes of comparison.stores) {
+    const entry = storeRes.matched.find((m) => m.item.id === input.itemId);
+    if (!entry) continue;
+
+    entry.item = {
+      ...entry.item,
+      quantity: nextQty,
+      requestedSize: undefined,
+      requestedCount: undefined,
+    };
+    entry.cartQuantity = nextQty;
+    entry.lineTotalCents = entry.selected ? entry.selected.effectivePriceCents * nextQty : 0;
+
+    storeRes.totalCents = storeRes.matched.reduce((sum, m) => sum + m.lineTotalCents, 0);
+    storeRes.belowMinOrder =
+      storeRes.minOrderCents > 0 &&
+      storeRes.totalCents > 0 &&
+      storeRes.totalCents < storeRes.minOrderCents;
+
+    const storeCfg = storeMap.get(storeRes.storeId);
+    if (storeCfg) {
+      const adapter = adapterFactory(storeCfg);
+      storeRes.rawCartUrl = buildRawCartUrl(adapter, storeRes.matched);
+      const link = await deps.repo.createCartLink(
+        comparison.comparisonId,
+        storeRes.storeId,
+        storeRes.rawCartUrl
+      );
+      storeRes.shortCartUrl = `${publicBase}/r/${link.code}`;
+    }
+  }
+
+  enrichMissingEstimates(comparison.stores, comparison.items);
+  sortStoreResults(comparison.stores, comparison.items);
+
+  const savings = computeSavings(comparison.stores);
+  comparison.cheapestStoreId = savings.cheapestStoreId;
+  comparison.savingsCents = savings.savingsCents;
+  comparison.comparedAgainstStoreName = savings.comparedAgainstStoreName;
+  comparison.savingsPercent = savings.savingsPercent;
+  comparison.savingsBasis = savings.savingsBasis;
+  comparison.commonItemsCount = savings.commonItemsCount;
+  comparison.splitRecommendation = await computeBestTwoStoreSplit({
+    stores: comparison.stores,
+    items: comparison.items,
+    storeMap,
+    adapterFactory,
+    repo: deps.repo,
+    comparisonId: comparison.comparisonId,
+    publicBaseUrl: publicBase,
+  });
+
+  await deps.repo.updateComparison(comparison.comparisonId, comparison);
+  return comparison;
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { UpgradeModal, type AccountStatus } from '../components/UpgradeModal';
 
 type StoreId = 'atacadao' | 'apoio' | 'supernosso';
@@ -265,11 +265,11 @@ const THEMES: Record<ThemeId, ThemeTokens> = {
 const PRESETS: Record<string, { label: string; text: string }> = {
   semana: {
     label: 'Lista da Semana',
-    text: '5 caixas de leite integral\n1 arroz branco 5kg\n2 feijao carioca 1kg\n1kg banana prata\n1 cafe 500g\n1 azeite extra virgem 500ml',
+    text: '5 caixas de leite integral\n1 arroz branco 5kg\n1 feijao carioca 1kg\n1kg banana prata\n1 cafe 500g\n1 azeite extra virgem 500ml',
   },
   basica: {
     label: 'Cesta Básica BH',
-    text: '3 caixas de leite integral\n2 arroz branco 5kg\n2 feijao carioca 1kg\n1kg banana prata\n2 cafe 500g\n2 oleo de soja 900ml',
+    text: '3 caixas de leite integral\n2 arroz branco 5kg\n1 feijao carioca 1kg\n1kg banana prata\n2 cafe 500g\n2 oleo de soja 900ml',
   },
 };
 
@@ -277,17 +277,113 @@ function brl(cents: number): string {
   return 'R$ ' + (cents / 100).toFixed(2).replace('.', ',');
 }
 
-function formatItemLabel(item: MatchedRow['item']): string {
+function formatItemNameWithoutQty(item: MatchedRow['item']): string {
   const raw = item.rawText.trim();
   const startsWithWeight = /^\d+(?:[.,]\d+)?\s*(?:kg|g|gr|gramas|l|ml|litros)\b/i.test(raw);
   if (startsWithWeight) {
     return raw;
   }
-  const startsWithQty = /^\d+\s+(?:de\s+)?/i.test(raw);
-  if (startsWithQty) {
-    return `${item.quantity}x ${raw.replace(/^\d+\s+(?:de\s+)?/i, '')}`;
+  const stripped = raw.replace(/^\d+\s*(?:[x×]\s*)?(?:de\s+)?/i, '').trim();
+  return stripped || raw;
+}
+
+function syncRawTextLineQuantity(currentRawText: string, rowIndex: number, nextQty: number): string {
+  const lines = currentRawText.split(/\r?\n/);
+  let nonEmptyIdx = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed.length < 2) continue;
+    if (lines.length === 1 && /[,;]/.test(trimmed)) {
+      return currentRawText;
+    }
+    if (nonEmptyIdx === rowIndex) {
+      if (/^\d+(?:[.,]\d+)?\s*(?:kg|g|gr|gramas|l|ml|litros)\b/i.test(trimmed)) {
+        return currentRawText;
+      }
+      if (/^\d+\s+/.test(trimmed)) {
+        lines[i] = trimmed.replace(/^\d+\s+/, `${nextQty} `);
+      } else {
+        lines[i] = `${nextQty} ${trimmed}`;
+      }
+      return lines.join('\n');
+    }
+    nonEmptyIdx += 1;
   }
-  return `${item.quantity}x ${raw}`;
+  return currentRawText;
+}
+
+function QuantityControl({
+  value,
+  label,
+  borderClass,
+  inputBgClass,
+  onChange,
+}: {
+  value: number;
+  label: string;
+  borderClass: string;
+  inputBgClass: string;
+  onChange: (nextQty: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  return (
+    <div
+      className={`inline-flex items-center rounded-lg border overflow-hidden ${borderClass} ${inputBgClass}`}
+      aria-label={`Quantidade de ${label}`}
+    >
+      <button
+        type="button"
+        disabled={value <= 1}
+        onClick={() => onChange(Math.max(1, value - 1))}
+        aria-label={`Diminuir quantidade de ${label}`}
+        className="w-6 h-6 flex items-center justify-center font-bold hover:bg-black/5 disabled:opacity-35 cursor-pointer"
+      >
+        −
+      </button>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={1}
+        max={50}
+        value={draft}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          const parsed = parseInt(raw, 10);
+          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 50) {
+            onChange(parsed);
+          }
+        }}
+        onBlur={() => {
+          const parsed = parseInt(draft, 10);
+          if (!Number.isFinite(parsed) || parsed < 1) {
+            setDraft(String(value));
+          } else if (parsed > 50) {
+            setDraft('50');
+            onChange(50);
+          } else {
+            setDraft(String(parsed));
+          }
+        }}
+        aria-label={`Editar quantidade de ${label}`}
+        className="w-9 h-6 text-center text-xs font-bold bg-transparent outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+      />
+      <button
+        type="button"
+        disabled={value >= 50}
+        onClick={() => onChange(Math.min(50, value + 1))}
+        aria-label={`Aumentar quantidade de ${label}`}
+        className="w-6 h-6 flex items-center justify-center font-bold hover:bg-black/5 disabled:opacity-35 cursor-pointer"
+      >
+        +
+      </button>
+    </div>
+  );
 }
 
 function buildDemoComparison(cep: string, rawText: string): ComparisonPayload {
@@ -344,7 +440,7 @@ function buildDemoComparison(cep: string, rawText: string): ComparisonPayload {
       const lower = line.toLowerCase();
       const qtyMatch = line.match(/^(\d+)\s+/);
       const found = catalog.find((c) => lower.includes(c.match));
-      const qty = qtyMatch ? parseInt(qtyMatch[1], 10) : found?.qty ?? 1;
+      const qty = qtyMatch ? parseInt(qtyMatch[1], 10) : 1;
       const list = found
         ? found[storeId]
         : [
@@ -547,6 +643,7 @@ export default function HomePage() {
   const [brandSearchLoading, setBrandSearchLoading] = useState(false);
   const [brandSearchResults, setBrandSearchResults] = useState<Candidate[] | null>(null);
   const [brandSearchError, setBrandSearchError] = useState<string | null>(null);
+  const qtyReqSeqRef = useRef<Record<string, number>>({});
   const [result, setResult] = useState<ComparisonPayload>(() =>
     buildDemoComparison('30130010', PRESETS.semana.text)
   );
@@ -1005,6 +1102,79 @@ export default function HomePage() {
       comparedAgainstStoreName: last?.storeName ?? null,
       savingsPercent,
     });
+  }
+
+  async function handleUpdateQuantity(itemId: string, rawNextQty: number, rowIndex: number) {
+    const nextQty = Math.max(1, Math.min(50, Math.round(rawNextQty)));
+    const seq = (qtyReqSeqRef.current[itemId] ?? 0) + 1;
+    qtyReqSeqRef.current[itemId] = seq;
+
+    setRawText((prev) => syncRawTextLineQuantity(prev, rowIndex, nextQty));
+
+    setResult((prev) => {
+      const updatedStores = prev.stores
+        .map((store) => {
+          const matched = store.matched.map((row) => {
+            if (row.item.id !== itemId) return row;
+            return {
+              ...row,
+              item: { ...row.item, quantity: nextQty },
+              cartQuantity: nextQty,
+              lineTotalCents: row.selected ? row.selected.effectivePriceCents * nextQty : 0,
+            };
+          });
+          const totalCents = matched.reduce((sum, r) => sum + r.lineTotalCents, 0);
+          const belowMinOrder =
+            store.minOrderCents > 0 && totalCents > 0 && totalCents < store.minOrderCents;
+          return {
+            ...store,
+            matched,
+            totalCents,
+            estimatedFullCents: totalCents + (store.missingEstimatedCents ?? 0),
+            belowMinOrder,
+          };
+        })
+        .sort((a, b) => {
+          if (a.estimatedFullCents !== b.estimatedFullCents) {
+            return a.estimatedFullCents - b.estimatedFullCents;
+          }
+          return a.totalCents - b.totalCents;
+        });
+
+      const best = updatedStores[0];
+      const last = updatedStores[updatedStores.length - 1];
+      const savingsCents = best && last ? Math.max(0, last.totalCents - best.totalCents) : 0;
+      const savingsPercent =
+        last && last.totalCents > 0 ? Math.round((savingsCents / last.totalCents) * 100) : 0;
+
+      return {
+        ...prev,
+        stores: updatedStores,
+        cheapestStoreId: best?.storeId ?? null,
+        savingsCents,
+        comparedAgainstStoreName: last?.storeName ?? null,
+        savingsPercent,
+      };
+    });
+
+    if (!offlineDemo && result.comparisonId !== 'demo-local') {
+      try {
+        const res = await fetch(`${apiBase}/v1/match/update-quantity`, {
+          method: 'POST',
+          headers: buildAuthHeaders(),
+          body: JSON.stringify({
+            comparisonId: result.comparisonId,
+            itemId,
+            quantity: nextQty,
+          }),
+        });
+        if (res.ok && qtyReqSeqRef.current[itemId] === seq) {
+          setResult((await res.json()) as ComparisonPayload);
+        }
+      } catch {
+        // mantém recálculo otimista local
+      }
+    }
   }
 
   const bestStore = result.stores[0];
@@ -1585,32 +1755,35 @@ export default function HomePage() {
                     </tr>
                   </thead>
                   <tbody className={`divide-y ${theme.divide}`}>
-                    {itemRows.map((row) => {
+                    {itemRows.map((row, rowIndex) => {
                       const activeRow =
                         activeStore?.matched.find((m) => m.item.id === row.item.id) ?? row;
                       const sel = activeRow.selected;
                       const suggestions = activeRow.suggestions ?? [];
                       const feedbackKey = activeStore ? `${activeStore.storeId}:${row.item.id}` : '';
                       const isReported = Boolean(feedbackKey && reportedKeys[feedbackKey]);
+                      const displayQty = activeRow.cartQuantity ?? row.item.quantity;
                       return (
                         <tr key={row.item.id}>
                           <td className="py-3 px-4">
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <QuantityControl
+                                value={displayQty}
+                                label={formatItemNameWithoutQty(row.item)}
+                                borderClass={theme.border}
+                                inputBgClass={theme.inputBg}
+                                onChange={(nextQty) =>
+                                  handleUpdateQuantity(row.item.id, nextQty, rowIndex)
+                                }
+                              />
                               <span className={`font-semibold ${theme.textPrimary}`}>
-                                {formatItemLabel(row.item)}
+                                {formatItemNameWithoutQty(row.item)}
                               </span>
                               {sel?.discountPercent && sel.discountPercent >= 5 && (
                                 <span className="px-1.5 py-0.5 rounded text-xs font-bold bg-[#DCFCE7] text-[#166534]">
                                   -{sel.discountPercent}% OFF
                                 </span>
                               )}
-                              {sel &&
-                                activeRow.cartQuantity &&
-                                activeRow.cartQuantity !== row.item.quantity && (
-                                  <span className={`px-1.5 py-0.5 rounded text-xs ${theme.tableHeadBg}`}>
-                                    No carrinho: {activeRow.cartQuantity} un.
-                                  </span>
-                                )}
                             </div>
 
                             <div className={`text-xs mt-0.5 flex flex-wrap items-center gap-2 ${theme.textMuted}`}>

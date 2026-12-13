@@ -9,6 +9,7 @@ import {
   compareShoppingList,
   searchBrandInComparison,
   swapBrandInComparison,
+  updateItemQuantityInComparison,
   type AdapterFactory,
 } from './services/compare.js';
 import {
@@ -87,6 +88,12 @@ const searchBrandSchema = z.object({
   storeId: z.enum(['apoio', 'supernosso', 'atacadao', 'verdemar', 'villefort']),
   itemId: z.string().min(1),
   query: z.string().min(2).max(80),
+});
+
+const updateQuantitySchema = z.object({
+  comparisonId: z.string().uuid(),
+  itemId: z.string().min(1),
+  quantity: z.number().int().min(1).max(50),
 });
 
 const trialSchema = z.object({
@@ -580,6 +587,27 @@ export function createApp(deps: AppDependencies = {}) {
         delayMs: deps.delayMs,
       });
       return c.json(out);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404);
+    }
+  });
+
+  app.post('/v1/match/update-quantity', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = updateQuantitySchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Parâmetros inválidos para alterar quantidade.' }, 400);
+    }
+
+    try {
+      const updated = await updateItemQuantityInComparison(parsed.data, {
+        repo,
+        cache,
+        adapterFactory: deps.adapterFactory,
+        publicBaseUrl: deps.publicBaseUrl,
+        delayMs: deps.delayMs,
+      });
+      return c.json(updated);
     } catch (err) {
       return c.json({ error: (err as Error).message }, 404);
     }

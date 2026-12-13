@@ -106,3 +106,11 @@ test('define requestedCount em "24 ovos" e gera sinônimos PT-BR no fallback', (
   const chickenFallbacks = getFallbackSearchQueries('peito de frango sem osso 500g');
   assert.ok(chickenFallbacks.includes('file de peito de frango'));
 });
+
+test('itens digitados sem número (como "feijao", "feijao carioca", "feijao carioca 1kg") ficam com quantidade 1', () => {
+  const items = parseShoppingList('feijao\nfeijao carioca\nfeijao carioca 1kg');
+  assert.equal(items.length, 3);
+  for (const item of items) {
+    assert.equal(item.quantity, 1);
+  }
+});

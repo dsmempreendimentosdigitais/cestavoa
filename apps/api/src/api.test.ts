@@ -977,3 +977,60 @@ test('GET /v1/email/unsubscribe remove opt-in LGPD e POST /v1/cron/email-drip re
   assert.equal(nextWeekSummary.sent, 0);
   assert.equal(sent.length, 4);
 });
+
+test('POST /v1/match/update-quantity recalcula preços, links de carrinho e split sem consumir cota mensal', async () => {
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    delayMs: 0,
+  });
+
+  const clientHeaders = {
+    'Content-Type': 'application/json',
+    'x-cestavoa-client': 'qty-edit-user',
+  };
+
+  const matchRes = await app.request('/v1/match', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({
+      cep: '30130-010',
+      rawText: '2 caixas de leite integral\n1 cafe 500g',
+    }),
+  });
+  assert.equal(matchRes.status, 200);
+  const initial = (await matchRes.json()) as any;
+  assert.equal(initial.accountStatus.comparisonsUsedThisMonth, 1);
+
+  const leiteItemId = initial.items[0].id;
+  const atBefore = initial.stores.find((s: any) => s.storeId === 'atacadao');
+  const leiteUnit = atBefore.matched[0].selected.effectivePriceCents;
+  assert.equal(atBefore.matched[0].cartQuantity, 2);
+  assert.equal(atBefore.matched[0].lineTotalCents, leiteUnit * 2);
+
+  // Altera quantidade do leite de 2 -> 4
+  const updRes = await app.request('/v1/match/update-quantity', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({
+      comparisonId: initial.comparisonId,
+      itemId: leiteItemId,
+      quantity: 4,
+    }),
+  });
+  assert.equal(updRes.status, 200);
+  const updated = (await updRes.json()) as any;
+  const atAfter = updated.stores.find((s: any) => s.storeId === 'atacadao');
+  const leiteRowAfter = atAfter.matched.find((m: any) => m.item.id === leiteItemId);
+  assert.equal(leiteRowAfter.item.quantity, 4);
+  assert.equal(leiteRowAfter.cartQuantity, 4);
+  assert.equal(leiteRowAfter.lineTotalCents, leiteUnit * 4);
+  assert.ok(atAfter.rawCartUrl.includes('qty=4'));
+
+  // Cota mensal NÃO foi consumida pela edição de quantidade
+  const statusRes = await app.request('/v1/account/status', { headers: clientHeaders });
+  assert.equal(statusRes.status, 200);
+  const statusBody = (await statusRes.json()) as any;
+  assert.equal(statusBody.status.comparisonsUsedThisMonth, 1);
+});
