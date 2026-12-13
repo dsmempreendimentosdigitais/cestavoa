@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 interface AdminMetrics {
   generatedAt: string;
+  diagnostics?: { storage: 'supabase' | 'memory'; errors: string[] };
   visits: { today: number; last7Days: number; last30Days: number; total: number };
   accounts: {
     total: number;
@@ -304,6 +305,32 @@ export default function AdminPage() {
       </header>
 
       <div className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+        {metrics?.diagnostics && metrics.diagnostics.errors.length > 0 && (
+          <div className="rounded-2xl border border-[#DC2626] bg-[#FEF2F2] text-[#991B1B] p-4 text-xs space-y-1">
+            <div className="font-bold">
+              Atenção: erro ao consultar o banco ({metrics.diagnostics.storage})
+            </div>
+            <ul className="list-disc pl-5 space-y-0.5">
+              {metrics.diagnostics.errors.map((err, i) => (
+                <li key={i}>{err}</li>
+              ))}
+            </ul>
+            <p className="pt-1 text-[#7F1D1D]">
+              Confira se a variável <code>SUPABASE_SERVICE_KEY</code> no Render é a{' '}
+              <strong>Secret key nova</strong> do Supabase e se todas as migrations SQL (
+              <code>001</code> a <code>004</code>) já foram executadas.
+            </p>
+          </div>
+        )}
+
+        {metrics?.diagnostics &&
+          metrics.diagnostics.storage === 'supabase' &&
+          metrics.diagnostics.errors.length === 0 && (
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-[#DCFCE7] text-[#166534]">
+              Supabase conectado • todas as tabelas OK
+            </div>
+          )}
+
         {metrics && (
           <>
             {/* KPIs principais */}

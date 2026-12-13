@@ -103,6 +103,7 @@ export interface SupportMessageRecord {
 
 export interface AdminDashboardMetrics {
   generatedAt: string;
+  diagnostics: { storage: 'supabase' | 'memory'; errors: string[] };
   visits: { today: number; last7Days: number; last30Days: number; total: number };
   accounts: {
     total: number;
@@ -693,6 +694,10 @@ export class InMemoryRepository implements Repository {
 
     return {
       generatedAt: new Date().toISOString(),
+      diagnostics: {
+        storage: 'memory',
+        errors: ['API rodando em memória (SUPABASE_URL ou SUPABASE_SERVICE_KEY não configurados).'],
+      },
       visits: {
         today: this.pageVisits.filter((v) => new Date(v.createdAt).getTime() >= todayMs).length,
         last7Days: this.pageVisits.filter((v) => new Date(v.createdAt).getTime() >= d7Ms).length,
@@ -1525,6 +1530,16 @@ export class SupabaseRepository implements Repository {
       .from('page_visits')
       .select('id', { count: 'exact', head: true });
 
+    const errors: string[] = [];
+    if (visitsRes.error) errors.push(`page_visits: ${visitsRes.error.message}`);
+    if (accountsRes.error) errors.push(`accounts: ${accountsRes.error.message}`);
+    if (comparisonsRes.error) errors.push(`comparisons: ${comparisonsRes.error.message}`);
+    if (cartClicksRes.error) errors.push(`cart_links: ${cartClicksRes.error.message}`);
+    if (intentsRes.error) errors.push(`upgrade_intents: ${intentsRes.error.message}`);
+    if (reviewsRes.error) errors.push(`site_reviews: ${reviewsRes.error.message}`);
+    if (supportRes.error) errors.push(`support_messages: ${supportRes.error.message}`);
+    if (feedbackRes.error) errors.push(`match_feedback: ${feedbackRes.error.message}`);
+
     const visitRows = visitsRes.data ?? [];
     const accountsArr = (accountsRes.data ?? []).map((r) =>
       this.mapAccountRow(r as Record<string, unknown>)
@@ -1581,6 +1596,7 @@ export class SupabaseRepository implements Repository {
 
     return {
       generatedAt: new Date().toISOString(),
+      diagnostics: { storage: 'supabase', errors },
       visits: {
         today: visitRows.filter((v) => String(v.created_at) >= todayIso).length,
         last7Days: visitRows.filter((v) => String(v.created_at) >= d7Iso).length,
