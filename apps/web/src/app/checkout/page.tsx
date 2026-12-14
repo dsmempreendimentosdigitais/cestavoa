@@ -507,9 +507,13 @@ function CheckoutContent() {
         <div className="max-w-5xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <a href="/" className="flex items-center gap-2.5 group">
-              <div className="w-9 h-9 rounded-xl font-bold flex items-center justify-center bg-[#15803D] text-white">
-                cv
-              </div>
+              <img
+                src="/logo-mark.png"
+                alt="Cesta Voa"
+                width={40}
+                height={40}
+                className="w-10 h-10 object-contain shrink-0"
+              />
               <div>
                 <div className="font-extrabold text-base leading-tight text-[#14532D] group-hover:underline">
                   cestavoa

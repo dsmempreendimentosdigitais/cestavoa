@@ -118,6 +118,13 @@ function wrapEmailLayout(params: {
       </p>`
     : '';
 
+  let logoOrigin = 'https://cestavoa.com.br';
+  try {
+    logoOrigin = new URL(params.webBaseUrl).origin;
+  } catch {
+    // mantém domínio oficial
+  }
+
   return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head><meta charset="utf-8" /><title>${params.title}</title></head>
@@ -129,7 +136,9 @@ function wrapEmailLayout(params: {
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;background:#FFFDF9;border:1px solid #E7E2D8;border-radius:16px;padding:28px;">
           <tr>
             <td>
-              <div style="font-size:20px;font-weight:800;color:#14532D;margin-bottom:16px;">cestavoa <span style="font-size:12px;font-weight:600;color:#15803D;">• Belo Horizonte</span></div>
+              <div style="font-size:20px;font-weight:800;color:#14532D;margin-bottom:16px;line-height:28px;">
+                <img src="${logoOrigin}/logo-mark.png" alt="Cesta Voa" width="28" height="28" style="vertical-align:middle;margin-right:8px;border:0;" />cestavoa <span style="font-size:12px;font-weight:600;color:#15803D;">• Belo Horizonte</span>
+              </div>
               ${params.bodyHtml}
               <hr style="border:none;border-top:1px solid #EFEAE0;margin:24px 0 16px;" />
               <p style="margin:0;font-size:12px;color:#78716C;">

@@ -1304,11 +1304,13 @@ export default function HomePage() {
       <header className={`border-b ${theme.border} ${theme.headerBg}`}>
         <div className="max-w-5xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div
-              className={`w-10 h-10 rounded-xl font-bold flex items-center justify-center ${theme.brandBadgeBg}`}
-            >
-              cv
-            </div>
+            <img
+              src={themeId === 'noturno' ? '/logo-mark-dark.png' : '/logo-mark.png'}
+              alt="Cesta Voa"
+              width={44}
+              height={44}
+              className="w-11 h-11 object-contain shrink-0"
+            />
             <div>
               <div className={`font-extrabold text-lg leading-tight ${theme.brandTitle}`}>
                 cestavoa

@@ -11,13 +11,22 @@ export default function PrivacidadePage() {
     <main className="min-h-screen bg-[#FAF8F4] text-[#1C1917] px-4 py-10">
       <div className="max-w-3xl mx-auto bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-6 sm:p-8 space-y-6">
         <div className="flex items-center justify-between gap-3 flex-wrap border-b border-[#EFEAE0] pb-4">
-          <div>
-            <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#DCFCE7] text-[#166534]">
-              LGPD &amp; Transparência
-            </span>
-            <h1 className="text-2xl font-extrabold mt-2 text-[#14532D]">
-              Política de Privacidade e Termos de Uso — Cestavoa
-            </h1>
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo-mark.png"
+              alt="Cesta Voa"
+              width={44}
+              height={44}
+              className="w-11 h-11 object-contain shrink-0"
+            />
+            <div>
+              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#DCFCE7] text-[#166534]">
+                LGPD &amp; Transparência
+              </span>
+              <h1 className="text-2xl font-extrabold mt-2 text-[#14532D]">
+                Política de Privacidade e Termos de Uso — Cestavoa
+              </h1>
+            </div>
           </div>
           <Link
             href="/"

@@ -305,15 +305,24 @@ export function UpgradeModal({
         className={`w-full max-w-lg rounded-2xl border p-5 space-y-4 shadow-xl ${theme.border} ${theme.cardBg} ${theme.textPrimary}`}
       >
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold ${theme.heroPill}`}>
-              Conta &amp; Planos Cestavoa
-            </span>
-            <h2 className="text-lg font-extrabold mt-1">
-              {!accountStatus.authenticated && authTab === 'login'
-                ? 'Entre na sua conta Cestavoa'
-                : 'Desbloqueie listas ilimitadas e divisão em 2 mercados'}
-            </h2>
+          <div className="flex items-start gap-2.5">
+            <img
+              src="/logo-mark.png"
+              alt="Cesta Voa"
+              width={36}
+              height={36}
+              className="w-9 h-9 rounded-lg bg-[#FFFDF9] p-0.5 object-contain shrink-0 mt-0.5"
+            />
+            <div>
+              <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold ${theme.heroPill}`}>
+                Conta &amp; Planos Cestavoa
+              </span>
+              <h2 className="text-lg font-extrabold mt-1">
+                {!accountStatus.authenticated && authTab === 'login'
+                  ? 'Entre na sua conta Cestavoa'
+                  : 'Desbloqueie listas ilimitadas e divisão em 2 mercados'}
+              </h2>
+            </div>
           </div>
           <button
             type="button"

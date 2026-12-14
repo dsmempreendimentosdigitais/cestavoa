@@ -227,7 +227,12 @@ export default function AdminPage() {
           onSubmit={handleLogin}
           className="w-full max-w-sm bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-6 space-y-4 shadow-sm"
         >
-          <div>
+          <div className="text-center">
+            <img
+              src="/logo.png"
+              alt="Cesta Voa"
+              className="h-24 w-auto mx-auto mb-3 object-contain"
+            />
             <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#DCFCE7] text-[#166534]">
               Administração Cestavoa
             </span>
@@ -284,13 +289,22 @@ export default function AdminPage() {
     <main className="min-h-screen bg-[#FAF8F4] text-[#1C1917] pb-12">
       <header className="bg-[#FFFDF9] border-b border-[#E7E2D8]">
         <div className="max-w-6xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="font-extrabold text-lg text-[#14532D]">
-              Painel Administrativo — Cestavoa
-            </div>
-            <div className="text-xs text-[#78716C]">
-              Conectado como {adminEmail ?? email}
-              {metrics ? ` • Atualizado ${fmtDate(metrics.generatedAt)}` : ''}
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo-mark.png"
+              alt="Cesta Voa"
+              width={40}
+              height={40}
+              className="w-10 h-10 object-contain shrink-0"
+            />
+            <div>
+              <div className="font-extrabold text-lg text-[#14532D]">
+                Painel Administrativo — Cestavoa
+              </div>
+              <div className="text-xs text-[#78716C]">
+                Conectado como {adminEmail ?? email}
+                {metrics ? ` • Atualizado ${fmtDate(metrics.generatedAt)}` : ''}
+              </div>
             </div>
           </div>
 
