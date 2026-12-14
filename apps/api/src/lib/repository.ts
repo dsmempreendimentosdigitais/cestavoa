@@ -45,12 +45,31 @@ export interface AccountRecord {
   trialStartedAt: string | null;
   trialEndsAt: string | null;
   pixPassUntil: string | null;
+  proEndsAt: string | null;
   totalSavedCents: number;
   comparisonsCount: number;
   emailVerifiedAt: string | null;
   marketingOptIn: boolean;
   marketingOptInAt: string | null;
   unsubscribeToken: string | null;
+}
+
+export interface PaymentRecord {
+  id: string;
+  accountKey: string;
+  email: string;
+  planChoice: string;
+  amountCents: number;
+  paymentMethod: string | null;
+  status: string;
+  statusDetail: string | null;
+  mpPaymentId: string | null;
+  qrCode: string | null;
+  qrCodeBase64: string | null;
+  ticketUrl: string | null;
+  paidAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AuthCodeRecord {
@@ -153,6 +172,22 @@ export interface AdminDashboardMetrics {
     wrongSku: string;
     createdAt?: string;
   }>;
+  payments: {
+    total: number;
+    approvedCount: number;
+    pendingCount: number;
+    totalRevenueCents: number;
+    recent: Array<{
+      id: string;
+      email: string;
+      planChoice: string;
+      amountCents: number;
+      paymentMethod: string | null;
+      status: string;
+      createdAt: string;
+      paidAt: string | null;
+    }>;
+  };
 }
 
 export interface UpgradeIntentInput {
@@ -238,6 +273,36 @@ export interface Repository {
     message: string;
   }): Promise<SupportMessageRecord>;
   resolveSupportMessage(id: string): Promise<boolean>;
+  createPaymentRecord(input: {
+    accountKey: string;
+    email: string;
+    planChoice: string;
+    amountCents: number;
+    paymentMethod?: string | null;
+  }): Promise<PaymentRecord>;
+  updatePaymentRecord(
+    id: string,
+    patch: Partial<
+      Pick<
+        PaymentRecord,
+        | 'paymentMethod'
+        | 'status'
+        | 'statusDetail'
+        | 'mpPaymentId'
+        | 'qrCode'
+        | 'qrCodeBase64'
+        | 'ticketUrl'
+        | 'paidAt'
+      >
+    >
+  ): Promise<PaymentRecord | null>;
+  getPaymentById(id: string): Promise<PaymentRecord | null>;
+  getPaymentByMpId(mpPaymentId: string): Promise<PaymentRecord | null>;
+  grantPaidPlanAccess(
+    accountKey: string,
+    email: string,
+    planChoice: 'pro_monthly' | 'pro_yearly' | 'pix_single'
+  ): Promise<AccountRecord>;
   getAdminDashboardMetrics(): Promise<AdminDashboardMetrics>;
 }
 
@@ -272,6 +337,7 @@ export class InMemoryRepository implements Repository {
   private readonly pageVisits: Array<PageVisitInput & { createdAt: string }> = [];
   private readonly siteReviews: SiteReviewRecord[] = [];
   private readonly supportMessages: SupportMessageRecord[] = [];
+  private readonly payments: PaymentRecord[] = [];
 
   async getActiveStores(): Promise<StoreConfig[]> {
     return this.stores.filter((s) => s.active);
@@ -394,6 +460,7 @@ export class InMemoryRepository implements Repository {
       trialStartedAt: null,
       trialEndsAt: null,
       pixPassUntil: null,
+      proEndsAt: null,
       totalSavedCents: 0,
       comparisonsCount: 0,
       emailVerifiedAt: null,
@@ -670,6 +737,115 @@ export class InMemoryRepository implements Repository {
     return true;
   }
 
+  async createPaymentRecord(input: {
+    accountKey: string;
+    email: string;
+    planChoice: string;
+    amountCents: number;
+    paymentMethod?: string | null;
+  }): Promise<PaymentRecord> {
+    const nowIso = new Date().toISOString();
+    const rec: PaymentRecord = {
+      id: randomUUID(),
+      accountKey: input.accountKey,
+      email: input.email.trim().toLowerCase(),
+      planChoice: input.planChoice,
+      amountCents: input.amountCents,
+      paymentMethod: input.paymentMethod ?? null,
+      status: 'pending',
+      statusDetail: null,
+      mpPaymentId: null,
+      qrCode: null,
+      qrCodeBase64: null,
+      ticketUrl: null,
+      paidAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.payments.unshift(rec);
+    return { ...rec };
+  }
+
+  async updatePaymentRecord(
+    id: string,
+    patch: Partial<
+      Pick<
+        PaymentRecord,
+        | 'paymentMethod'
+        | 'status'
+        | 'statusDetail'
+        | 'mpPaymentId'
+        | 'qrCode'
+        | 'qrCodeBase64'
+        | 'ticketUrl'
+        | 'paidAt'
+      >
+    >
+  ): Promise<PaymentRecord | null> {
+    const rec = this.payments.find((p) => p.id === id);
+    if (!rec) return null;
+    if (patch.paymentMethod !== undefined) rec.paymentMethod = patch.paymentMethod;
+    if (patch.status !== undefined) rec.status = patch.status;
+    if (patch.statusDetail !== undefined) rec.statusDetail = patch.statusDetail;
+    if (patch.mpPaymentId !== undefined) rec.mpPaymentId = patch.mpPaymentId;
+    if (patch.qrCode !== undefined) rec.qrCode = patch.qrCode;
+    if (patch.qrCodeBase64 !== undefined) rec.qrCodeBase64 = patch.qrCodeBase64;
+    if (patch.ticketUrl !== undefined) rec.ticketUrl = patch.ticketUrl;
+    if (patch.paidAt !== undefined) rec.paidAt = patch.paidAt;
+    rec.updatedAt = new Date().toISOString();
+    return { ...rec };
+  }
+
+  async getPaymentById(id: string): Promise<PaymentRecord | null> {
+    const rec = this.payments.find((p) => p.id === id);
+    return rec ? { ...rec } : null;
+  }
+
+  async getPaymentByMpId(mpPaymentId: string): Promise<PaymentRecord | null> {
+    const rec = this.payments.find((p) => p.mpPaymentId === mpPaymentId);
+    return rec ? { ...rec } : null;
+  }
+
+  async grantPaidPlanAccess(
+    accountKey: string,
+    email: string,
+    planChoice: 'pro_monthly' | 'pro_yearly' | 'pix_single'
+  ): Promise<AccountRecord> {
+    const cleanEmail = email.trim().toLowerCase();
+    const existing = await this.getOrCreateAccount(accountKey, cleanEmail);
+    const nowMs = Date.now();
+
+    let nextPlan = existing.plan;
+    let nextProEndsAt = existing.proEndsAt;
+    let nextPixUntil = existing.pixPassUntil;
+
+    if (planChoice === 'pro_monthly' || planChoice === 'pro_yearly') {
+      const days = planChoice === 'pro_yearly' ? 365 : 30;
+      const baseMs = Math.max(
+        nowMs,
+        existing.proEndsAt ? new Date(existing.proEndsAt).getTime() : 0
+      );
+      nextPlan = 'pro';
+      nextProEndsAt = new Date(baseMs + days * 24 * 60 * 60 * 1000).toISOString();
+    } else {
+      const baseMs = Math.max(
+        nowMs,
+        existing.pixPassUntil ? new Date(existing.pixPassUntil).getTime() : 0
+      );
+      nextPixUntil = new Date(baseMs + 24 * 60 * 60 * 1000).toISOString();
+    }
+
+    const updated: AccountRecord = {
+      ...existing,
+      email: existing.email ?? cleanEmail,
+      plan: nextPlan,
+      proEndsAt: nextProEndsAt,
+      pixPassUntil: nextPixUntil,
+    };
+    this.accounts.set(accountKey, updated);
+    return { ...updated };
+  }
+
   async getAdminDashboardMetrics(): Promise<AdminDashboardMetrics> {
     const now = Date.now();
     const startOfToday = new Date();
@@ -756,6 +932,26 @@ export class InMemoryRepository implements Repository {
         wrongSku: f.wrongSku,
         createdAt: f.createdAt,
       })),
+      payments: {
+        total: this.payments.length,
+        approvedCount: this.payments.filter((p) => p.status === 'approved').length,
+        pendingCount: this.payments.filter(
+          (p) => p.status === 'pending' || p.status === 'in_process'
+        ).length,
+        totalRevenueCents: this.payments
+          .filter((p) => p.status === 'approved')
+          .reduce((s, p) => s + p.amountCents, 0),
+        recent: this.payments.slice(0, 25).map((p) => ({
+          id: p.id,
+          email: p.email,
+          planChoice: p.planChoice,
+          amountCents: p.amountCents,
+          paymentMethod: p.paymentMethod,
+          status: p.status,
+          createdAt: p.createdAt,
+          paidAt: p.paidAt,
+        })),
+      },
     };
   }
 }
@@ -998,6 +1194,7 @@ export class SupabaseRepository implements Repository {
       trialStartedAt: (row.trial_started_at as string | null) ?? null,
       trialEndsAt: (row.trial_ends_at as string | null) ?? null,
       pixPassUntil: (row.pix_pass_until as string | null) ?? null,
+      proEndsAt: (row.pro_ends_at as string | null) ?? null,
       totalSavedCents: Number(row.total_saved_cents ?? 0),
       comparisonsCount: Number(row.comparisons_count ?? 0),
       emailVerifiedAt: (row.email_verified_at as string | null) ?? null,
@@ -1492,6 +1689,159 @@ export class SupabaseRepository implements Repository {
     return Boolean(data?.id);
   }
 
+  private mapPaymentRow(row: Record<string, unknown>): PaymentRecord {
+    return {
+      id: String(row.id),
+      accountKey: String(row.account_key),
+      email: String(row.email),
+      planChoice: String(row.plan_choice),
+      amountCents: Number(row.amount_cents ?? 0),
+      paymentMethod: (row.payment_method as string | null) ?? null,
+      status: String(row.status ?? 'pending'),
+      statusDetail: (row.status_detail as string | null) ?? null,
+      mpPaymentId: (row.mp_payment_id as string | null) ?? null,
+      qrCode: (row.qr_code as string | null) ?? null,
+      qrCodeBase64: (row.qr_code_base64 as string | null) ?? null,
+      ticketUrl: (row.ticket_url as string | null) ?? null,
+      paidAt: (row.paid_at as string | null) ?? null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at ?? row.created_at),
+    };
+  }
+
+  async createPaymentRecord(input: {
+    accountKey: string;
+    email: string;
+    planChoice: string;
+    amountCents: number;
+    paymentMethod?: string | null;
+  }): Promise<PaymentRecord> {
+    const { data, error } = await this.client
+      .from('payments')
+      .insert({
+        account_key: input.accountKey,
+        email: input.email.trim().toLowerCase(),
+        plan_choice: input.planChoice,
+        amount_cents: input.amountCents,
+        payment_method: input.paymentMethod ?? null,
+        status: 'pending',
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return this.fallback.createPaymentRecord(input);
+    }
+    return this.mapPaymentRow(data as Record<string, unknown>);
+  }
+
+  async updatePaymentRecord(
+    id: string,
+    patch: Partial<
+      Pick<
+        PaymentRecord,
+        | 'paymentMethod'
+        | 'status'
+        | 'statusDetail'
+        | 'mpPaymentId'
+        | 'qrCode'
+        | 'qrCodeBase64'
+        | 'ticketUrl'
+        | 'paidAt'
+      >
+    >
+  ): Promise<PaymentRecord | null> {
+    const updatePayload: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (patch.paymentMethod !== undefined) updatePayload.payment_method = patch.paymentMethod;
+    if (patch.status !== undefined) updatePayload.status = patch.status;
+    if (patch.statusDetail !== undefined) updatePayload.status_detail = patch.statusDetail;
+    if (patch.mpPaymentId !== undefined) updatePayload.mp_payment_id = patch.mpPaymentId;
+    if (patch.qrCode !== undefined) updatePayload.qr_code = patch.qrCode;
+    if (patch.qrCodeBase64 !== undefined) updatePayload.qr_code_base64 = patch.qrCodeBase64;
+    if (patch.ticketUrl !== undefined) updatePayload.ticket_url = patch.ticketUrl;
+    if (patch.paidAt !== undefined) updatePayload.paid_at = patch.paidAt;
+
+    const { data, error } = await this.client
+      .from('payments')
+      .update(updatePayload)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle();
+
+    if (error || !data) {
+      return this.fallback.updatePaymentRecord(id, patch);
+    }
+    return this.mapPaymentRow(data as Record<string, unknown>);
+  }
+
+  async getPaymentById(id: string): Promise<PaymentRecord | null> {
+    const { data, error } = await this.client
+      .from('payments')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error) return this.fallback.getPaymentById(id);
+    if (!data) return null;
+    return this.mapPaymentRow(data as Record<string, unknown>);
+  }
+
+  async getPaymentByMpId(mpPaymentId: string): Promise<PaymentRecord | null> {
+    const { data, error } = await this.client
+      .from('payments')
+      .select('*')
+      .eq('mp_payment_id', mpPaymentId)
+      .maybeSingle();
+
+    if (error) return this.fallback.getPaymentByMpId(mpPaymentId);
+    if (!data) return null;
+    return this.mapPaymentRow(data as Record<string, unknown>);
+  }
+
+  async grantPaidPlanAccess(
+    accountKey: string,
+    email: string,
+    planChoice: 'pro_monthly' | 'pro_yearly' | 'pix_single'
+  ): Promise<AccountRecord> {
+    const cleanEmail = email.trim().toLowerCase();
+    const existing = await this.getOrCreateAccount(accountKey, cleanEmail);
+    const nowMs = Date.now();
+
+    const updatePayload: Record<string, unknown> = {
+      email: existing.email ?? cleanEmail,
+    };
+
+    if (planChoice === 'pro_monthly' || planChoice === 'pro_yearly') {
+      const days = planChoice === 'pro_yearly' ? 365 : 30;
+      const baseMs = Math.max(
+        nowMs,
+        existing.proEndsAt ? new Date(existing.proEndsAt).getTime() : 0
+      );
+      updatePayload.plan = 'pro';
+      updatePayload.pro_ends_at = new Date(baseMs + days * 24 * 60 * 60 * 1000).toISOString();
+    } else {
+      const baseMs = Math.max(
+        nowMs,
+        existing.pixPassUntil ? new Date(existing.pixPassUntil).getTime() : 0
+      );
+      updatePayload.pix_pass_until = new Date(baseMs + 24 * 60 * 60 * 1000).toISOString();
+    }
+
+    const { data: updated, error } = await this.client
+      .from('accounts')
+      .update(updatePayload)
+      .eq('account_key', accountKey)
+      .select('*')
+      .single();
+
+    if (error || !updated) {
+      return this.fallback.grantPaidPlanAccess(accountKey, cleanEmail, planChoice);
+    }
+    return this.mapAccountRow(updated as Record<string, unknown>);
+  }
+
   async getAdminDashboardMetrics(): Promise<AdminDashboardMetrics> {
     const now = Date.now();
     const startOfToday = new Date();
@@ -1509,6 +1859,7 @@ export class SupabaseRepository implements Repository {
       reviewsRes,
       supportRes,
       feedbackRes,
+      paymentsRes,
     ] = await Promise.all([
       this.client
         .from('page_visits')
@@ -1546,6 +1897,11 @@ export class SupabaseRepository implements Repository {
         .select('raw_text, store_id, wrong_sku, created_at')
         .order('created_at', { ascending: false })
         .limit(50),
+      this.client
+        .from('payments')
+        .select('id, email, plan_choice, amount_cents, payment_method, status, created_at, paid_at')
+        .order('created_at', { ascending: false })
+        .limit(200),
     ]);
 
     const visitsTotalRes = await this.client
@@ -1561,6 +1917,7 @@ export class SupabaseRepository implements Repository {
     if (reviewsRes.error) errors.push(`site_reviews: ${reviewsRes.error.message}`);
     if (supportRes.error) errors.push(`support_messages: ${supportRes.error.message}`);
     if (feedbackRes.error) errors.push(`match_feedback: ${feedbackRes.error.message}`);
+    if (paymentsRes.error) errors.push(`payments: ${paymentsRes.error.message}`);
 
     const visitRows = visitsRes.data ?? [];
     const accountsArr = (accountsRes.data ?? []).map((r) =>
@@ -1616,6 +1973,17 @@ export class SupabaseRepository implements Repository {
       this.mapSupportRow(r as Record<string, unknown>)
     );
 
+    const paymentRows = (paymentsRes.data ?? []).map((p) => ({
+      id: String(p.id),
+      email: String(p.email),
+      planChoice: String(p.plan_choice),
+      amountCents: Number(p.amount_cents ?? 0),
+      paymentMethod: (p.payment_method as string | null) ?? null,
+      status: String(p.status ?? 'pending'),
+      createdAt: String(p.created_at),
+      paidAt: (p.paid_at as string | null) ?? null,
+    }));
+
     return {
       generatedAt: new Date().toISOString(),
       diagnostics: { storage: 'supabase', errors },
@@ -1665,6 +2033,17 @@ export class SupabaseRepository implements Repository {
         wrongSku: String(f.wrong_sku),
         createdAt: String(f.created_at),
       })),
+      payments: {
+        total: paymentRows.length,
+        approvedCount: paymentRows.filter((p) => p.status === 'approved').length,
+        pendingCount: paymentRows.filter(
+          (p) => p.status === 'pending' || p.status === 'in_process'
+        ).length,
+        totalRevenueCents: paymentRows
+          .filter((p) => p.status === 'approved')
+          .reduce((s, p) => s + p.amountCents, 0),
+        recent: paymentRows.slice(0, 25),
+      },
     };
   }
 }

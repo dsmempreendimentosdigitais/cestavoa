@@ -81,7 +81,9 @@ export function computeAccountStatusFromRecord(
   const pixEndsMs = account.pixPassUntil ? new Date(account.pixPassUntil).getTime() : 0;
   const trialActive = trialEndsMs > nowMs;
   const pixActive = pixEndsMs > nowMs;
-  const isPro = account.plan === 'pro';
+  const isPro =
+    account.plan === 'pro' &&
+    (!account.proEndsAt || new Date(account.proEndsAt).getTime() > nowMs);
 
   const trialDaysRemaining = trialActive
     ? Math.max(1, Math.ceil((trialEndsMs - nowMs) / (24 * 60 * 60 * 1000)))

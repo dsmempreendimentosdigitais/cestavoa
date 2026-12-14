@@ -267,7 +267,7 @@ export function UpgradeModal({
     setErrorMsg(null);
     setFeedbackMsg(null);
     try {
-      const res = await fetch(`${apiBase}/v1/account/upgrade-intent`, {
+      await fetch(`${apiBase}/v1/account/upgrade-intent`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -282,21 +282,16 @@ export function UpgradeModal({
           planChoice,
           estimatedSavingsCents: shownSavings,
         }),
-      });
-      const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
-      if (!res.ok) {
-        setErrorMsg(data.error ?? 'Não foi possível registrar seu pedido agora.');
-        return;
-      }
-      setFeedbackMsg(
-        data.message ??
-          'Interesse registrado! Assim que liberarmos o checkout Pix/cartão, enviaremos no seu e-mail.'
-      );
-    } catch {
-      setErrorMsg('Não foi possível conectar com a API agora.');
+      }).catch(() => undefined);
     } finally {
       setSubmitting(false);
     }
+
+    const params = new URLSearchParams({ plan: planChoice });
+    if (cleanEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      params.set('email', cleanEmail);
+    }
+    window.location.href = `/checkout?${params.toString()}`;
   }
 
   return (

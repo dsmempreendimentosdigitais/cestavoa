@@ -79,6 +79,22 @@ interface AdminMetrics {
     wrongSku: string;
     createdAt?: string;
   }>;
+  payments?: {
+    total: number;
+    approvedCount: number;
+    pendingCount: number;
+    totalRevenueCents: number;
+    recent: Array<{
+      id: string;
+      email: string;
+      planChoice: string;
+      amountCents: number;
+      paymentMethod: string | null;
+      status: string;
+      createdAt: string;
+      paidAt: string | null;
+    }>;
+  };
 }
 
 function brl(cents: number): string {
@@ -389,6 +405,70 @@ export default function AdminPage() {
                 </div>
               </div>
             </div>
+
+            {/* Pagamentos & Receita (Mercado Pago) */}
+            {metrics.payments && (
+              <div className="bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-extrabold text-[#14532D]">
+                    Pagamentos &amp; Receita (Mercado Pago)
+                  </h2>
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    <span className="px-2.5 py-1 rounded-lg bg-[#DCFCE7] text-[#166534] font-bold">
+                      Receita aprovada: {brl(metrics.payments.totalRevenueCents)}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-[#FAF8F4] border border-[#E7E2D8]">
+                      Aprovados: <strong>{metrics.payments.approvedCount}</strong>
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-[#FAF8F4] border border-[#E7E2D8]">
+                      Pendentes: <strong>{metrics.payments.pendingCount}</strong>
+                    </span>
+                  </div>
+                </div>
+                {metrics.payments.recent.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="border-b border-[#EFEAE0] text-[#78716C]">
+                          <th className="py-2 pr-3">E-mail</th>
+                          <th className="py-2 pr-3">Plano</th>
+                          <th className="py-2 pr-3">Meio</th>
+                          <th className="py-2 pr-3">Valor</th>
+                          <th className="py-2 pr-3">Status</th>
+                          <th className="py-2">Data</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EFEAE0]">
+                        {metrics.payments.recent.map((p) => (
+                          <tr key={p.id}>
+                            <td className="py-2 pr-3">{p.email}</td>
+                            <td className="py-2 pr-3 font-semibold">{p.planChoice}</td>
+                            <td className="py-2 pr-3 uppercase">{p.paymentMethod ?? '—'}</td>
+                            <td className="py-2 pr-3 font-bold">{brl(p.amountCents)}</td>
+                            <td className="py-2 pr-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                  p.status === 'approved'
+                                    ? 'bg-[#DCFCE7] text-[#166534]'
+                                    : p.status === 'rejected' || p.status === 'error'
+                                      ? 'bg-[#FEE2E2] text-[#991B1B]'
+                                      : 'bg-[#FEF3C7] text-[#92400E]'
+                                }`}
+                              >
+                                {p.status}
+                              </span>
+                            </td>
+                            <td className="py-2 text-[#78716C]">{fmtDate(p.paidAt ?? p.createdAt)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#78716C]">Nenhum pagamento processado ainda.</p>
+                )}
+              </div>
+            )}
 
             {/* Intenções de compra */}
             <div className="bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-4 space-y-3">

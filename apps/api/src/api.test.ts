@@ -8,6 +8,7 @@ import { InMemoryCache } from './lib/cache.js';
 import { InMemoryRepository } from './lib/repository.js';
 import type { EmailMessage, EmailSender } from './services/email.js';
 import { runEmailDripBatch } from './services/drip.js';
+import type { MercadoPagoGateway, MpPaymentInput, MpPaymentResult } from './services/mercadopago.js';
 
 function createMockAdapterFactory(): (store: StoreConfig) => StoreAdapter {
   return (store) => ({
@@ -1276,4 +1277,207 @@ test('Bloqueia segunda solicitação de 7 dias grátis para e-mail já cadastrad
   assert.equal(loginVerifyBody.status.trialEndsAt, originalTrialEndsAt);
   // Não reenvia e-mail de boas-vindas D0
   assert.equal(sent.length, emailsBeforeRepeat + 1);
+});
+
+test('Mercado Pago: checkout processa cartão aprovado, traduz recusa, valida webhook Pix com HMAC e soma receita no /admin', async () => {
+  const { sender, sent } = createMockEmailSender();
+  const repo = new InMemoryRepository();
+  const createdCalls: MpPaymentInput[] = [];
+  const mpRecords = new Map<string, MpPaymentResult>();
+  const webhookSecret = 'mp-webhook-secret-test';
+
+  const mockMp: MercadoPagoGateway = {
+    isConfigured: () => true,
+    hasAccessToken: () => true,
+    getPublicKey: () => 'APP_USR-public-key-test',
+    async createPayment(input) {
+      createdCalls.push(input);
+      if (input.paymentMethodId === 'visa' && input.token === 'tok_recusado') {
+        const res: MpPaymentResult = {
+          mpPaymentId: '9001',
+          status: 'rejected',
+          statusDetail: 'cc_rejected_insufficient_amount',
+          paymentMethodId: 'visa',
+          externalReference: input.externalReference,
+          amountCents: input.amountCents,
+          qrCode: null,
+          qrCodeBase64: null,
+          ticketUrl: null,
+        };
+        mpRecords.set('9001', res);
+        return res;
+      }
+      if (input.paymentMethodId === 'master') {
+        const res: MpPaymentResult = {
+          mpPaymentId: '9002',
+          status: 'approved',
+          statusDetail: 'accredited',
+          paymentMethodId: 'master',
+          externalReference: input.externalReference,
+          amountCents: input.amountCents,
+          qrCode: null,
+          qrCodeBase64: null,
+          ticketUrl: null,
+        };
+        mpRecords.set('9002', res);
+        return res;
+      }
+      const res: MpPaymentResult = {
+        mpPaymentId: '9003',
+        status: 'pending',
+        statusDetail: 'pending_waiting_transfer',
+        paymentMethodId: 'pix',
+        externalReference: input.externalReference,
+        amountCents: input.amountCents,
+        qrCode: '00020101021226820014BR.GOV.BCB.PIX-CESTAVOA',
+        qrCodeBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+        ticketUrl: 'https://www.mercadopago.com.br/payments/9003/ticket',
+      };
+      mpRecords.set('9003', res);
+      return res;
+    },
+    async getPayment(mpPaymentId) {
+      const found = mpRecords.get(mpPaymentId);
+      if (!found) throw new Error('not found');
+      return found;
+    },
+  };
+
+  const app = createApp({
+    repo,
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    emailSender: sender,
+    mpGateway: mockMp,
+    mpWebhookSecret: webhookSecret,
+    adminEmail: 'cestavoa@gmail.com',
+    adminPassword: 'AdminPass123',
+    publicBaseUrl: 'https://api.cestavoa.com.br',
+    webBaseUrl: 'https://cestavoa.com.br',
+    delayMs: 0,
+  });
+
+  // 1. Config pública retorna Public Key e planos oficiais
+  const cfgRes = await app.request('/v1/payments/config');
+  assert.equal(cfgRes.status, 200);
+  const cfg = (await cfgRes.json()) as any;
+  assert.equal(cfg.configured, true);
+  assert.equal(cfg.publicKey, 'APP_USR-public-key-test');
+  assert.equal(cfg.plans.length, 3);
+
+  // 2. Cartão recusado retorna 400 traduzido e NÃO libera acesso
+  const rejRes = await app.request('/v1/payments/process', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      planChoice: 'pro_monthly',
+      email: 'comprador@bh.com.br',
+      formData: {
+        payment_method_id: 'visa',
+        token: 'tok_recusado',
+        installments: 1,
+        transaction_amount: 0.01,
+      },
+    }),
+  });
+  assert.equal(rejRes.status, 400);
+  const rejBody = (await rejRes.json()) as any;
+  assert.equal(rejBody.status, 'rejected');
+  assert.ok(rejBody.error.includes('Saldo ou limite insuficiente'));
+  // Valor enviado ao Mercado Pago foi o oficial do servidor (990), não 0.01
+  assert.equal(createdCalls[0].amountCents, 990);
+
+  // 3. Cartão aprovado libera Pro Mensal na hora + envia e-mail de confirmação
+  const okCardRes = await app.request('/v1/payments/process', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      planChoice: 'pro_monthly',
+      email: 'comprador@bh.com.br',
+      formData: {
+        payment_method_id: 'master',
+        token: 'tok_aprovado',
+        installments: 1,
+        transaction_amount: 1,
+      },
+    }),
+  });
+  assert.equal(okCardRes.status, 200);
+  const okCardBody = (await okCardRes.json()) as any;
+  assert.equal(okCardBody.status, 'approved');
+  assert.equal(okCardBody.accountStatus.plan, 'pro');
+  assert.equal(okCardBody.accountStatus.hasFullAccess, true);
+  assert.equal(createdCalls[1].amountCents, 990);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].subject.includes('Pagamento confirmado'));
+
+  // 4. Pix pendente gera QR Code, rejeita webhook sem HMAC válido e libera após webhook válido
+  const pixRes = await app.request('/v1/payments/process', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      planChoice: 'pix_single',
+      email: 'pix.cliente@bh.com.br',
+      formData: {
+        payment_method_id: 'pix',
+      },
+    }),
+  });
+  assert.equal(pixRes.status, 200);
+  const pixBody = (await pixRes.json()) as any;
+  assert.equal(pixBody.status, 'pending');
+  assert.ok(pixBody.qrCode.includes('BR.GOV.BCB.PIX'));
+  assert.ok(pixBody.qrCodeBase64);
+
+  // Assinatura errada no webhook -> 401
+  const badHook = await app.request('/v1/webhooks/mercadopago?data.id=9003&type=payment', {
+    method: 'POST',
+    headers: {
+      'x-signature': 'ts=1704908010,v1=deadbeef',
+      'x-request-id': 'req-1',
+    },
+    body: JSON.stringify({ type: 'payment', data: { id: '9003' } }),
+  });
+  assert.equal(badHook.status, 401);
+
+  // Marca Pix como aprovado no Mercado Pago e dispara webhook com HMAC válido
+  mpRecords.set('9003', { ...mpRecords.get('9003')!, status: 'approved', statusDetail: 'accredited' });
+  const ts = '1704908010';
+  const reqId = 'req-valid-9003';
+  const manifest = `id:9003;request-id:${reqId};ts:${ts};`;
+  const v1 = createHmac('sha256', webhookSecret).update(manifest).digest('hex');
+
+  const goodHook = await app.request('/v1/webhooks/mercadopago?data.id=9003&type=payment', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-signature': `ts=${ts},v1=${v1}`,
+      'x-request-id': reqId,
+    },
+    body: JSON.stringify({ type: 'payment', data: { id: '9003' } }),
+  });
+  assert.equal(goodHook.status, 200);
+
+  // Polling /status confirma pagamento aprovado e pixPassUntil ativo
+  const pollRes = await app.request(`/v1/payments/${pixBody.paymentId}/status`);
+  assert.equal(pollRes.status, 200);
+  const pollBody = (await pollRes.json()) as any;
+  assert.equal(pollBody.payment.status, 'approved');
+  assert.equal(pollBody.accountStatus.hasFullAccess, true);
+  assert.ok(pollBody.accountStatus.activePixPassUntil);
+
+  // 5. Painel /admin soma receita real aprovada (990 + 290 = 1280)
+  const adminLogin = await app.request('/v1/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cestavoa@gmail.com', password: 'AdminPass123' }),
+  });
+  const adminToken = ((await adminLogin.json()) as any).token;
+  const dashRes = await app.request('/v1/admin/dashboard', {
+    headers: { 'x-admin-token': adminToken },
+  });
+  assert.equal(dashRes.status, 200);
+  const dash = ((await dashRes.json()) as any).metrics;
+  assert.equal(dash.payments.approvedCount, 2);
+  assert.equal(dash.payments.totalRevenueCents, 1280);
 });

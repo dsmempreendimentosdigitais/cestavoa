@@ -482,3 +482,35 @@ export function buildSupportNotificationEmail(params: {
     text: `Nova mensagem (${catLabel}) de ${params.name || 'Cliente'} <${params.email}>:\n\n${params.message}\n\nPainel: ${params.adminUrl}`,
   };
 }
+
+export function buildPaymentConfirmedEmail(params: {
+  planTitle: string;
+  amountCents: number;
+  webBaseUrl: string;
+}): EmailMessage {
+  const html = wrapEmailLayout({
+    title: `Pagamento confirmado — ${params.planTitle}`,
+    preheader: `Recebemos seu pagamento de ${brl(params.amountCents)}. Seu acesso completo no Cestavoa já está liberado.`,
+    webBaseUrl: params.webBaseUrl,
+    bodyHtml: `
+      <h1 style="margin:0 0 10px;font-size:20px;color:#14532D;">Pagamento confirmado!</h1>
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.5;color:#44403C;">
+        Recebemos seu pagamento via Mercado Pago e seu acesso no <strong>Cestavoa</strong> já está liberado automaticamente.
+      </p>
+      <div style="background:#ECFDF5;border:1px solid #BBF7D0;border-radius:12px;padding:14px;margin-bottom:18px;font-size:13px;color:#14532D;">
+        <div><strong>Plano:</strong> ${params.planTitle}</div>
+        <div style="margin-top:4px;"><strong>Valor pago:</strong> ${brl(params.amountCents)}</div>
+      </div>
+      <a href="${params.webBaseUrl}" style="display:inline-block;background:#15803D;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:14px;padding:12px 20px;border-radius:10px;">
+        Comparar minhas compras agora →
+      </a>
+    `,
+  });
+
+  return {
+    to: '',
+    subject: `Pagamento confirmado no Cestavoa: ${params.planTitle}`,
+    html,
+    text: `Pagamento confirmado (${params.planTitle} - ${brl(params.amountCents)}). Acesse ${params.webBaseUrl} para comparar suas compras sem limite.`,
+  };
+}

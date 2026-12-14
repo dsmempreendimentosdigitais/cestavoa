@@ -23,11 +23,21 @@ import {
 } from './services/account.js';
 import {
   buildOtpEmail,
+  buildPaymentConfirmedEmail,
   buildSupportNotificationEmail,
   buildTrialWelcomeEmail,
   createResendEmailSender,
   type EmailSender,
 } from './services/email.js';
+import {
+  createMercadoPagoGateway,
+  PAYMENT_PLANS,
+  translateMpStatusDetail,
+  verifyMercadoPagoWebhookSignature,
+  type MercadoPagoGateway,
+  type MpPaymentResult,
+  type PaymentPlanChoice,
+} from './services/mercadopago.js';
 import {
   createAdminToken,
   verifyAdminLogin,
@@ -51,6 +61,8 @@ export interface AppDependencies {
   supportEmail?: string;
   googleReviewUrl?: string;
   emailSender?: EmailSender;
+  mpGateway?: MercadoPagoGateway;
+  mpWebhookSecret?: string;
   delayMs?: number;
   waAppSecret?: string;
   waVerifyToken?: string;
@@ -155,6 +167,12 @@ const reviewToggleSchema = z.object({
   approved: z.boolean(),
 });
 
+const paymentProcessSchema = z.object({
+  planChoice: z.enum(['pro_monthly', 'pro_yearly', 'pix_single']),
+  email: z.string().email().optional(),
+  formData: z.record(z.any()),
+});
+
 async function defaultWaSender(to: string, body: string): Promise<void> {
   const token = process.env.WA_TOKEN;
   const phoneId = process.env.WA_PHONE_ID;
@@ -180,6 +198,8 @@ export function createApp(deps: AppDependencies = {}) {
   const cache = deps.cache ?? createCache();
   const waSender = deps.waSender ?? defaultWaSender;
   const emailSender = deps.emailSender ?? createResendEmailSender();
+  const mpGateway = deps.mpGateway ?? createMercadoPagoGateway();
+  const mpWebhookSecret = (deps.mpWebhookSecret ?? process.env.MP_WEBHOOK_SECRET ?? '').trim();
   const publicBase = (
     deps.publicBaseUrl ??
     process.env.PUBLIC_BASE_URL ??
@@ -684,6 +704,324 @@ export function createApp(deps: AppDependencies = {}) {
         'Interesse registrado! Assim que liberarmos o pagamento Pix/cartão, enviaremos o acesso no seu e-mail.',
       status,
     });
+  });
+
+  async function finalizeApprovedPayment(paymentId: string, mpResult?: MpPaymentResult) {
+    const updated = await repo.updatePaymentRecord(paymentId, {
+      status: 'approved',
+      statusDetail: mpResult?.statusDetail ?? 'accredited',
+      paymentMethod: mpResult?.paymentMethodId ?? undefined,
+      mpPaymentId: mpResult?.mpPaymentId || undefined,
+      qrCode: mpResult?.qrCode ?? undefined,
+      qrCodeBase64: mpResult?.qrCodeBase64 ?? undefined,
+      ticketUrl: mpResult?.ticketUrl ?? undefined,
+      paidAt: new Date().toISOString(),
+    });
+    const record = updated ?? (await repo.getPaymentById(paymentId));
+    if (!record) return null;
+
+    const choice = (
+      record.planChoice === 'pro_yearly' || record.planChoice === 'pix_single'
+        ? record.planChoice
+        : 'pro_monthly'
+    ) as PaymentPlanChoice;
+
+    await repo.grantPaidPlanAccess(record.accountKey, record.email, choice);
+
+    if (emailSender.isConfigured()) {
+      const campaignKey = `payment_${record.id}`;
+      const alreadySent = await repo.hasEmailBeenSent(record.accountKey, campaignKey);
+      if (!alreadySent) {
+        const planInfo = PAYMENT_PLANS[choice];
+        const msg = {
+          ...buildPaymentConfirmedEmail({
+            planTitle: planInfo.title,
+            amountCents: record.amountCents,
+            webBaseUrl: webBase,
+          }),
+          to: record.email,
+        };
+        const sent = await emailSender.send(msg).catch(() => ({ ok: false as const }));
+        if (sent.ok) {
+          await repo.recordEmailSent(
+            record.accountKey,
+            record.email,
+            campaignKey,
+            'id' in sent ? (sent.id ?? null) : null
+          );
+        }
+      }
+    }
+
+    return record;
+  }
+
+  app.get('/v1/payments/config', (c) => {
+    return c.json({
+      configured: mpGateway.isConfigured(),
+      hasAccessToken: mpGateway.hasAccessToken(),
+      publicKey: mpGateway.getPublicKey(),
+      plans: Object.values(PAYMENT_PLANS),
+    });
+  });
+
+  app.post('/v1/payments/process', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = paymentProcessSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Dados inválidos para processar o pagamento.' }, 400);
+    }
+
+    if (!mpGateway.hasAccessToken()) {
+      return c.json(
+        {
+          error:
+            'Gateway Mercado Pago ainda não configurado no servidor (MP_ACCESS_TOKEN ausente).',
+        },
+        503
+      );
+    }
+
+    const identity = await extractIdentity(c, undefined, parsed.data.email);
+    const rawForm = parsed.data.formData as {
+      token?: string;
+      issuer_id?: string | number;
+      installments?: number | string;
+      payment_method_id?: string;
+      payer?: {
+        email?: string;
+        first_name?: string;
+        last_name?: string;
+        identification?: { type?: string; number?: string };
+      };
+    };
+
+    const payerEmail = normalizeEmail(
+      parsed.data.email ?? rawForm?.payer?.email ?? identity.email
+    );
+    if (!payerEmail) {
+      return c.json(
+        { error: 'Informe um e-mail válido para vincular seu acesso após o pagamento.' },
+        400
+      );
+    }
+
+    const plan = PAYMENT_PLANS[parsed.data.planChoice];
+    const accountKey = `email:${payerEmail}`;
+    await repo.getOrCreateAccount(accountKey, payerEmail);
+
+    const paymentMethodId = String(rawForm.payment_method_id || 'pix').trim().toLowerCase();
+    const localPayment = await repo.createPaymentRecord({
+      accountKey,
+      email: payerEmail,
+      planChoice: plan.id,
+      amountCents: plan.amountCents,
+      paymentMethod: paymentMethodId,
+    });
+
+    try {
+      const mpRes = await mpGateway.createPayment({
+        externalReference: localPayment.id,
+        amountCents: plan.amountCents,
+        description: plan.title,
+        payerEmail,
+        paymentMethodId,
+        token: rawForm.token ? String(rawForm.token) : undefined,
+        installments: rawForm.installments ? Number(rawForm.installments) : 1,
+        issuerId: rawForm.issuer_id !== undefined ? String(rawForm.issuer_id) : undefined,
+        payerIdentification: rawForm.payer?.identification,
+        payerFirstName: rawForm.payer?.first_name,
+        payerLastName: rawForm.payer?.last_name,
+        notificationUrl: `${publicBase}/v1/webhooks/mercadopago`,
+      });
+
+      await repo.updatePaymentRecord(localPayment.id, {
+        mpPaymentId: mpRes.mpPaymentId,
+        status: mpRes.status,
+        statusDetail: mpRes.statusDetail,
+        paymentMethod: mpRes.paymentMethodId ?? paymentMethodId,
+        qrCode: mpRes.qrCode,
+        qrCodeBase64: mpRes.qrCodeBase64,
+        ticketUrl: mpRes.ticketUrl,
+      });
+
+      if (mpRes.status === 'approved') {
+        await finalizeApprovedPayment(localPayment.id, mpRes);
+        const nextIdentity = resolveAccountKeys({
+          email: payerEmail,
+          ip: c.req.header('x-forwarded-for') ?? c.req.header('x-real-ip'),
+        });
+        const accountStatus = await buildAccountStatus(repo, nextIdentity);
+        return c.json({
+          ok: true,
+          paymentId: localPayment.id,
+          mpPaymentId: mpRes.mpPaymentId,
+          status: 'approved',
+          statusDetail: mpRes.statusDetail,
+          paymentMethod: mpRes.paymentMethodId ?? paymentMethodId,
+          accountStatus,
+        });
+      }
+
+      if (mpRes.status === 'rejected' || mpRes.status === 'cancelled') {
+        return c.json(
+          {
+            ok: false,
+            paymentId: localPayment.id,
+            mpPaymentId: mpRes.mpPaymentId,
+            status: mpRes.status,
+            statusDetail: mpRes.statusDetail,
+            error: translateMpStatusDetail(mpRes.statusDetail),
+          },
+          400
+        );
+      }
+
+      return c.json({
+        ok: true,
+        paymentId: localPayment.id,
+        mpPaymentId: mpRes.mpPaymentId,
+        status: mpRes.status,
+        statusDetail: mpRes.statusDetail,
+        paymentMethod: mpRes.paymentMethodId ?? paymentMethodId,
+        qrCode: mpRes.qrCode,
+        qrCodeBase64: mpRes.qrCodeBase64,
+        ticketUrl: mpRes.ticketUrl,
+      });
+    } catch (err) {
+      await repo.updatePaymentRecord(localPayment.id, {
+        status: 'error',
+        statusDetail: (err as Error).message,
+      });
+      return c.json(
+        {
+          error: `Não foi possível processar o pagamento no Mercado Pago: ${(err as Error).message}`,
+        },
+        502
+      );
+    }
+  });
+
+  app.get('/v1/payments/:id/status', async (c) => {
+    const id = c.req.param('id');
+    let payment = await repo.getPaymentById(id);
+    if (!payment) {
+      return c.json({ error: 'Pagamento não encontrado.' }, 404);
+    }
+
+    if (payment.status !== 'approved' && payment.mpPaymentId && mpGateway.hasAccessToken()) {
+      try {
+        const mpRes = await mpGateway.getPayment(payment.mpPaymentId);
+        if (mpRes.status === 'approved') {
+          payment = (await finalizeApprovedPayment(payment.id, mpRes)) ?? payment;
+        } else if (mpRes.status !== payment.status) {
+          payment =
+            (await repo.updatePaymentRecord(payment.id, {
+              status: mpRes.status,
+              statusDetail: mpRes.statusDetail,
+              qrCode: mpRes.qrCode ?? payment.qrCode,
+              qrCodeBase64: mpRes.qrCodeBase64 ?? payment.qrCodeBase64,
+              ticketUrl: mpRes.ticketUrl ?? payment.ticketUrl,
+            })) ?? payment;
+        }
+      } catch {
+        // mantém último estado salvo se consulta externa falhar momentaneamente
+      }
+    }
+
+    let accountStatus = null;
+    if (payment.status === 'approved') {
+      const nextIdentity = resolveAccountKeys({
+        email: payment.email,
+        ip: c.req.header('x-forwarded-for') ?? c.req.header('x-real-ip'),
+      });
+      accountStatus = await buildAccountStatus(repo, nextIdentity);
+    }
+
+    return c.json({
+      ok: true,
+      payment: {
+        id: payment.id,
+        email: payment.email,
+        planChoice: payment.planChoice,
+        amountCents: payment.amountCents,
+        paymentMethod: payment.paymentMethod,
+        status: payment.status,
+        statusDetail: payment.statusDetail,
+        qrCode: payment.qrCode,
+        qrCodeBase64: payment.qrCodeBase64,
+        ticketUrl: payment.ticketUrl,
+        paidAt: payment.paidAt,
+      },
+      accountStatus,
+    });
+  });
+
+  app.post('/v1/webhooks/mercadopago', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      type?: string;
+      topic?: string;
+      action?: string;
+      id?: string | number;
+      data?: { id?: string | number };
+    };
+
+    const dataIdRaw =
+      c.req.query('data.id') ??
+      c.req.query('id') ??
+      body?.data?.id ??
+      body?.id;
+    const dataId = dataIdRaw ? String(dataIdRaw).trim() : '';
+
+    if (mpWebhookSecret) {
+      const xSignature = c.req.header('x-signature') ?? '';
+      const xRequestId = c.req.header('x-request-id') ?? '';
+      const valid = verifyMercadoPagoWebhookSignature({
+        xSignature,
+        xRequestId,
+        dataId,
+        secret: mpWebhookSecret,
+      });
+      if (!valid) {
+        return c.json({ error: 'Assinatura de webhook inválida.' }, 401);
+      }
+    }
+
+    const topic = String(
+      c.req.query('type') ?? c.req.query('topic') ?? body?.type ?? body?.topic ?? ''
+    ).toLowerCase();
+    if (!dataId || (topic && topic !== 'payment')) {
+      return c.json({ ok: true, ignored: true });
+    }
+
+    if (!mpGateway.hasAccessToken()) {
+      return c.json({ ok: true, ignored: true });
+    }
+
+    try {
+      const mpRes = await mpGateway.getPayment(dataId);
+      let payment = mpRes.externalReference
+        ? await repo.getPaymentById(mpRes.externalReference)
+        : null;
+      if (!payment) {
+        payment = await repo.getPaymentByMpId(mpRes.mpPaymentId);
+      }
+      if (!payment) {
+        return c.json({ ok: true, matched: false });
+      }
+
+      if (mpRes.status === 'approved') {
+        await finalizeApprovedPayment(payment.id, mpRes);
+      } else {
+        await repo.updatePaymentRecord(payment.id, {
+          status: mpRes.status,
+          statusDetail: mpRes.statusDetail,
+        });
+      }
+      return c.json({ ok: true, paymentId: payment.id, status: mpRes.status });
+    } catch {
+      return c.json({ ok: false }, 502);
+    }
   });
 
   app.post('/v1/match', async (c) => {
