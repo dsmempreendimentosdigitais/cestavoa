@@ -291,7 +291,7 @@ export function UpgradeModal({
     if (cleanEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       params.set('email', cleanEmail);
     }
-    window.location.href = `/checkout?${params.toString()}`;
+    window.location.href = `/checkout/?${params.toString()}`;
   }
 
   return (
