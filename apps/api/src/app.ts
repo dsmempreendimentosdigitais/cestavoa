@@ -44,6 +44,7 @@ import {
   verifyAdminToken,
 } from './services/adminAuth.js';
 import { runEmailDripBatch } from './services/drip.js';
+import { getShowcaseCatalog } from './services/showcase.js';
 import {
   formatComparisonWhatsAppMessage,
   verifyWebhookSignature,
@@ -257,6 +258,17 @@ export function createApp(deps: AppDependencies = {}) {
       activeStores: stores.map((s) => s.id),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/v1/catalog/showcase', async (c) => {
+    const cep = c.req.query('cep') ?? '30130010';
+    const data = await getShowcaseCatalog({
+      repo,
+      cache,
+      adapterFactory: deps.adapterFactory,
+      cep,
+    });
+    return c.json(data);
   });
 
   app.post('/v1/lists/parse', async (c) => {

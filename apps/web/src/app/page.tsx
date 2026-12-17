@@ -3,14 +3,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { UpgradeModal, type AccountStatus } from '../components/UpgradeModal';
 import { FeedbackSection } from '../components/FeedbackSection';
+import { ShowcaseCatalog } from '../components/ShowcaseCatalog';
+import { RecipesBonusSection } from '../components/RecipesBonusSection';
+import {
+  FALLBACK_SHOWCASE_ITEMS,
+  WEEKLY_PRESETS,
+  type ShowcaseProduct,
+} from '../data/presets';
+import type { RecipeItem } from '../data/recipes';
 
 type StoreId = 'atacadao' | 'apoio' | 'supernosso';
-type ThemeId = 'creme' | 'esmeralda' | 'noturno';
+type ThemeId = 'branco' | 'creme' | 'noturno';
+type MainView = 'vitrine' | 'comparador' | 'receitas';
 
 interface Candidate {
   skuId: string;
   name: string;
   brand: string;
+  imageUrl?: string;
   effectivePriceCents: number;
   listPriceCents?: number;
   discountPercent?: number;
@@ -171,8 +181,38 @@ interface ThemeTokens {
 }
 
 const THEMES: Record<ThemeId, ThemeTokens> = {
+  branco: {
+    label: '1. Branco Mercado',
+    pageBg: 'bg-[#FFFFFF] text-[#0F172A]',
+    headerBg: 'bg-[#FFFFFF]',
+    cardBg: 'bg-[#FFFFFF] shadow-sm',
+    inputBg: 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]',
+    tableHeadBg: 'bg-[#F8FAFC] text-[#475569]',
+    border: 'border-[#E2E8F0]',
+    divide: 'divide-[#F1F5F9]',
+    textPrimary: 'text-[#0F172A]',
+    textSecondary: 'text-[#334155]',
+    textMuted: 'text-[#64748B]',
+    brandBadgeBg: 'bg-[#15803D] text-white',
+    brandTitle: 'text-[#14532D]',
+    heroPill: 'bg-[#DCFCE7] text-[#166534]',
+    ctaPrimary: 'bg-[#EA580C] hover:bg-[#C2410C] text-white',
+    winnerCard: 'border-2 border-[#15803D] bg-[#F0FDF4] shadow-sm',
+    winnerAccent: 'text-[#15803D]',
+    winnerTitle: 'text-[#14532D]',
+    winnerSub: 'text-[#166534]',
+    winnerButton: 'bg-[#15803D] hover:bg-[#166534] text-white',
+    storeFirstCard: 'border-[#15803D] bg-white shadow-md',
+    storeCard: 'border-[#E2E8F0] bg-white',
+    presetBtn: 'border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A]',
+    savingsBanner:
+      'border-2 border-[#15803D] bg-gradient-to-br from-[#F0FDF4] via-[#FFFFFF] to-[#DCFCE7]',
+    savingsPill: 'bg-white border border-[#BBF7D0] text-[#14532D]',
+    savingsHeading: 'text-[#14532D]',
+    savingsSub: 'text-[#166534]',
+  },
   creme: {
-    label: '1. Feira Creme',
+    label: '2. Feira Creme',
     pageBg: 'bg-[#FAF8F4] text-[#1C1917]',
     headerBg: 'bg-[#FFFDF9]',
     cardBg: 'bg-[#FFFDF9]',
@@ -200,36 +240,6 @@ const THEMES: Record<ThemeId, ThemeTokens> = {
     savingsPill: 'bg-white/90 border border-[#BBF7D0] text-[#14532D]',
     savingsHeading: 'text-[#14532D]',
     savingsSub: 'text-[#166534]',
-  },
-  esmeralda: {
-    label: '2. Clean Esmeralda',
-    pageBg: 'bg-[#F1F5F9] text-[#0F172A]',
-    headerBg: 'bg-white',
-    cardBg: 'bg-white shadow-sm',
-    inputBg: 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]',
-    tableHeadBg: 'bg-[#F8FAFC] text-[#475569]',
-    border: 'border-[#CBD5E1]',
-    divide: 'divide-[#E2E8F0]',
-    textPrimary: 'text-[#0F172A]',
-    textSecondary: 'text-[#334155]',
-    textMuted: 'text-[#64748B]',
-    brandBadgeBg: 'bg-[#0F172A] text-[#10B981]',
-    brandTitle: 'text-[#0F172A]',
-    heroPill: 'bg-[#D1FAE5] text-[#065F46]',
-    ctaPrimary: 'bg-[#059669] hover:bg-[#047857] text-white',
-    winnerCard: 'border-2 border-[#059669] bg-[#ECFDF5] shadow-sm',
-    winnerAccent: 'text-[#059669]',
-    winnerTitle: 'text-[#0F172A]',
-    winnerSub: 'text-[#065F46]',
-    winnerButton: 'bg-[#0F172A] hover:bg-[#1E293B] text-white',
-    storeFirstCard: 'border-[#059669] bg-white shadow-md',
-    storeCard: 'border-[#CBD5E1] bg-white',
-    presetBtn: 'border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0F172A]',
-    savingsBanner:
-      'border-2 border-[#059669] bg-gradient-to-br from-[#0F172A] to-[#064E3B] text-white shadow-md',
-    savingsPill: 'bg-white/10 border border-white/20 text-white',
-    savingsHeading: 'text-white',
-    savingsSub: 'text-[#A7F3D0]',
   },
   noturno: {
     label: '3. Grafite Pro',
@@ -613,7 +623,11 @@ function buildDemoComparison(cep: string, rawText: string): ComparisonPayload {
 }
 
 export default function HomePage() {
-  const [themeId, setThemeId] = useState<ThemeId>('creme');
+  const [themeId, setThemeId] = useState<ThemeId>('branco');
+  const [activeView, setActiveView] = useState<MainView>('vitrine');
+  const [basket, setBasket] = useState<Record<string, number>>({});
+  const [visualBrandItemId, setVisualBrandItemId] = useState<string | null>(null);
+  const [failedRowImages, setFailedRowImages] = useState<Record<string, boolean>>({});
   const [cep, setCep] = useState('30130-010');
   const [rawText, setRawText] = useState(PRESETS.semana.text);
   const [loading, setLoading] = useState(false);
@@ -879,7 +893,12 @@ export default function HomePage() {
       .catch(() => setAccountStatus(defaultAccountStatus()));
   }
 
-  function recordHistoryAndSavings(payload: ComparisonPayload, cleanCep: string) {
+  function recordHistoryAndSavings(
+    payload: ComparisonPayload,
+    cleanCep: string,
+    comparedRawText?: string
+  ) {
+    const usedText = (comparedRawText ?? rawText).trim();
     if (payload.savingsCents > 0) {
       const nextSaved = Math.max(
         localSavedCents + payload.savingsCents,
@@ -893,8 +912,8 @@ export default function HomePage() {
     const entry: HistoryEntry = {
       id: payload.comparisonId,
       cep: cleanCep,
-      rawText: rawText.trim(),
-      itemCount: countInputItems(rawText),
+      rawText: usedText,
+      itemCount: countInputItems(usedText),
       savingsCents: payload.savingsCents,
       cheapestStoreName: cheapestName,
       createdAt: payload.quotedAt,
@@ -907,14 +926,14 @@ export default function HomePage() {
       return next;
     });
 
-    const firstLine = rawText.trim().split(/\r?\n/)[0]?.slice(0, 32) ?? 'Minha lista';
+    const firstLine = usedText.split(/\r?\n/)[0]?.slice(0, 32) ?? 'Minha lista';
     fetch(`${apiBase}/v1/lists`, {
       method: 'POST',
       headers: buildAuthHeaders(),
       body: JSON.stringify({
         userId: clientId,
         name: firstLine,
-        rawText: rawText.trim(),
+        rawText: usedText,
       }),
     }).catch(() => undefined);
   }
@@ -936,7 +955,63 @@ export default function HomePage() {
     return `Atualizado há ${hours}h`;
   }, [mounted, nowMs, result.quotedAt]);
 
-  async function handleCompare(bypassCache = false) {
+  function handleShowcaseQtyChange(item: ShowcaseProduct, nextQty: number) {
+    setBasket((prev) => {
+      const next = { ...prev };
+      if (nextQty <= 0) {
+        delete next[item.id];
+      } else {
+        next[item.id] = Math.min(50, nextQty);
+      }
+      return next;
+    });
+  }
+
+  function buildTextFromBasket(currentBasket: Record<string, number>): string {
+    const lines: string[] = [];
+    for (const seed of FALLBACK_SHOWCASE_ITEMS) {
+      const qty = currentBasket[seed.id] ?? 0;
+      if (qty <= 0) continue;
+      if (/^\d+\s+/.test(seed.listLine)) {
+        lines.push(seed.listLine.replace(/^\d+\s+/, `${qty} `));
+      } else {
+        lines.push(qty > 1 ? `${qty}x ${seed.listLine}` : seed.listLine);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function handleCompareBasket() {
+    const generated = buildTextFromBasket(basket);
+    if (!generated) return;
+    setRawText(generated);
+    setActiveView('comparador');
+    void handleCompare(false, generated);
+  }
+
+  function handleSelectWeeklyPreset(text: string, autoCompare = true) {
+    setRawText(text);
+    setActiveView('comparador');
+    if (autoCompare) {
+      void handleCompare(false, text);
+    }
+  }
+
+  function handleUseRecipeList(recipe: RecipeItem, mode: 'replace' | 'append') {
+    const recipeText = recipe.ingredients.join('\n');
+    const nextText =
+      mode === 'append' && rawText.trim().length > 0
+        ? `${rawText.trim()}\n${recipeText}`
+        : recipeText;
+    setRawText(nextText);
+    setActiveView('comparador');
+    if (mode === 'replace') {
+      void handleCompare(false, nextText);
+    }
+  }
+
+  async function handleCompare(bypassCache = false, overrideText?: string) {
+    const effectiveText = overrideText ?? rawText;
     const cleanCep = cep.replace(/\D/g, '');
     if (cleanCep.length !== 8) {
       setErrorMsg('Informe um CEP válido com 8 dígitos (ex.: 30130-010).');
@@ -945,7 +1020,7 @@ export default function HomePage() {
 
     const lineCount = Math.max(
       1,
-      rawText
+      effectiveText
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter((l) => l.length >= 2).length
@@ -969,7 +1044,12 @@ export default function HomePage() {
       const streamRes = await fetch(`${apiBase}/v1/match/stream`, {
         method: 'POST',
         headers: buildAuthHeaders(),
-        body: JSON.stringify({ cep: cleanCep, rawText, bypassCache, userId: clientId }),
+        body: JSON.stringify({
+          cep: cleanCep,
+          rawText: effectiveText,
+          bypassCache,
+          userId: clientId,
+        }),
       });
 
       if (streamRes.status === 402) {
@@ -1054,7 +1134,12 @@ export default function HomePage() {
         const res = await fetch(`${apiBase}/v1/match`, {
           method: 'POST',
           headers: buildAuthHeaders(),
-          body: JSON.stringify({ cep: cleanCep, rawText, bypassCache, userId: clientId }),
+          body: JSON.stringify({
+            cep: cleanCep,
+            rawText: effectiveText,
+            bypassCache,
+            userId: clientId,
+          }),
         });
         if (res.status === 402) {
           const quotaBody = (await res.json().catch(() => ({}))) as {
@@ -1086,9 +1171,9 @@ export default function HomePage() {
       setOfflineDemo(false);
       setBrandSearchItemId(null);
       setBrandSearchResults(null);
-      recordHistoryAndSavings(streamedResult, cleanCep);
+      recordHistoryAndSavings(streamedResult, cleanCep, effectiveText);
     } catch {
-      const demo = buildDemoComparison(cleanCep, rawText);
+      const demo = buildDemoComparison(cleanCep, effectiveText);
       setResult(demo);
       setSelectedStoreId(demo.stores[0]?.storeId ?? null);
       setOfflineDemo(true);
@@ -1476,7 +1561,109 @@ export default function HomePage() {
           </div>
         )}
 
+        {/* Navegação principal: Vitrine com Fotos / Colar Lista & Comparar / Bônus Receitas */}
+        <div
+          className={`rounded-2xl border p-3 space-y-3 ${theme.border} ${theme.cardBg}`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Modos de compra Cesta Voa">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'vitrine'}
+                onClick={() => setActiveView('vitrine')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                  activeView === 'vitrine' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
+                }`}
+              >
+                1. Montar Lista com Fotos
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'comparador'}
+                onClick={() => setActiveView('comparador')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                  activeView === 'comparador' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
+                }`}
+              >
+                2. Comparar &amp; Ir para o Carrinho
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'receitas'}
+                onClick={() => setActiveView('receitas')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                  activeView === 'receitas' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
+                }`}
+              >
+                3. Receitas Bônus (56)
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <label htmlFor="top-cep-input" className={`font-semibold ${theme.textMuted}`}>
+                CEP BH:
+              </label>
+              <input
+                id="top-cep-input"
+                type="text"
+                value={cep}
+                onChange={(e) => setCep(e.target.value)}
+                className={`w-28 rounded-lg border px-2.5 py-1 text-xs font-semibold ${theme.inputBg}`}
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-black/5 space-y-1.5">
+            <div className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>
+              Listas prontas da semana (clique para comparar na hora):
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-1">
+              {WEEKLY_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleSelectWeeklyPreset(preset.text, true)}
+                  title={preset.subtitle}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer shrink-0 ${theme.presetBtn}`}
+                >
+                  <span>{preset.label}</span>
+                  <span className={`ml-1.5 text-[11px] ${theme.textMuted}`}>• {preset.badge}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {activeView === 'vitrine' && (
+          <ShowcaseCatalog
+            apiBase={apiBase}
+            cep={cep}
+            theme={theme}
+            basket={basket}
+            onChangeQty={handleShowcaseQtyChange}
+            onCompareBasket={handleCompareBasket}
+            onSwitchToList={() => setActiveView('comparador')}
+          />
+        )}
+
+        {activeView === 'receitas' && (
+          <RecipesBonusSection
+            theme={theme}
+            hasFullAccess={accountStatus.hasFullAccess}
+            onUseRecipeList={handleUseRecipeList}
+            onRequireUpgrade={(msg) => {
+              setUpgradeBlockMessage(msg);
+              setUpgradeModalMode(accountStatus.trialUsed ? 'plans' : 'trial');
+              setUpgradeModalOpen(true);
+            }}
+          />
+        )}
+
         {/* Hero + Input (esquerda) e Resultados (direita) */}
+        {activeView === 'comparador' && (
         <section className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
           <div className="md:col-span-5 space-y-4">
             <div className="flex items-center gap-2 flex-wrap">
@@ -1496,17 +1683,26 @@ export default function HomePage() {
             </p>
 
             <div className={`border rounded-2xl p-4 space-y-3 ${theme.border} ${theme.cardBg}`}>
-              <div className="flex items-center justify-between gap-2">
-                <label className={`text-xs font-semibold ${theme.textSecondary}`} htmlFor="cep-input">
-                  CEP em BH
-                </label>
-                <div className="flex gap-1.5">
-                  {Object.entries(PRESETS).map(([key, preset]) => (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className={`text-xs font-semibold ${theme.textSecondary}`} htmlFor="cep-input">
+                    CEP em BH
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('vitrine')}
+                    className={`text-xs underline font-semibold cursor-pointer ${theme.winnerAccent}`}
+                  >
+                    + Escolher por foto
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {WEEKLY_PRESETS.map((preset) => (
                     <button
-                      key={key}
+                      key={preset.id}
                       type="button"
                       onClick={() => setRawText(preset.text)}
-                      className={`px-2.5 py-1 rounded-lg text-xs border font-medium transition ${theme.presetBtn}`}
+                      className={`px-2.5 py-1 rounded-lg text-xs border font-medium transition cursor-pointer ${theme.presetBtn}`}
                     >
                       {preset.label}
                     </button>
@@ -1911,6 +2107,26 @@ export default function HomePage() {
                       return (
                         <tr key={row.item.id}>
                           <td className="py-3 px-4">
+                            <div className="flex items-start gap-3">
+                              {sel?.imageUrl && !failedRowImages[`${row.item.id}:${sel.skuId}`] ? (
+                                <img
+                                  src={sel.imageUrl}
+                                  alt={sel.name}
+                                  loading="lazy"
+                                  onError={() =>
+                                    setFailedRowImages((prev) => ({
+                                      ...prev,
+                                      [`${row.item.id}:${sel.skuId}`]: true,
+                                    }))
+                                  }
+                                  className="w-12 h-12 rounded-xl border border-[#E2E8F0] bg-white object-contain p-1 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-12 h-12 rounded-xl border border-[#E2E8F0] bg-white flex items-center justify-center text-lg shrink-0">
+                                  🛒
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <QuantityControl
                                 value={displayQty}
@@ -1939,6 +2155,21 @@ export default function HomePage() {
                                 <span className="font-mono opacity-85">
                                   ({sel.normalizedUnitPriceLabel})
                                 </span>
+                              )}
+                              {activeStore && sel && activeRow.alternatives.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVisualBrandItemId(
+                                      visualBrandItemId === row.item.id ? null : row.item.id
+                                    )
+                                  }
+                                  className={`underline font-semibold cursor-pointer ${theme.winnerAccent}`}
+                                >
+                                  {visualBrandItemId === row.item.id
+                                    ? 'Fechar fotos das marcas'
+                                    : `Ver fotos (${activeRow.alternatives.length + 1} opções)`}
+                                </button>
                               )}
                               {activeStore && sel && (
                                 <button
@@ -1971,6 +2202,53 @@ export default function HomePage() {
                                 </button>
                               )}
                             </div>
+
+                            {activeStore && visualBrandItemId === row.item.id && sel && (
+                              <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-w-[460px]">
+                                {[sel, ...activeRow.alternatives].slice(0, 6).map((opt) => {
+                                  const isPicked = opt.skuId === sel.skuId;
+                                  return (
+                                    <button
+                                      key={opt.skuId}
+                                      type="button"
+                                      onClick={() => {
+                                        void handleSwapBrand(
+                                          activeStore.storeId,
+                                          row.item.id,
+                                          opt.skuId
+                                        );
+                                        setVisualBrandItemId(null);
+                                      }}
+                                      className={`flex items-center gap-2 rounded-xl border p-2 text-left transition cursor-pointer ${
+                                        isPicked ? 'border-2 border-[#15803D] bg-[#F0FDF4]' : theme.presetBtn
+                                      }`}
+                                    >
+                                      {opt.imageUrl ? (
+                                        <img
+                                          src={opt.imageUrl}
+                                          alt={opt.name}
+                                          loading="lazy"
+                                          className="w-10 h-10 rounded-lg bg-white border border-[#E2E8F0] object-contain p-0.5 shrink-0"
+                                        />
+                                      ) : (
+                                        <div className="w-10 h-10 rounded-lg bg-white border border-[#E2E8F0] flex items-center justify-center text-sm shrink-0">
+                                          🛒
+                                        </div>
+                                      )}
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-[11px] font-bold truncate">
+                                          {opt.brand || opt.name}
+                                        </div>
+                                        <div className="text-[11px] opacity-80 truncate">{opt.name}</div>
+                                        <div className={`text-xs font-extrabold ${theme.winnerAccent}`}>
+                                          {brl(opt.effectivePriceCents)}
+                                        </div>
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
 
                             {activeStore && brandSearchItemId === row.item.id && (
                               <div className="mt-1.5 p-2 rounded-xl border border-dashed space-y-1.5 max-w-[340px]">
@@ -2078,6 +2356,8 @@ export default function HomePage() {
                                 </select>
                               </div>
                             )}
+                              </div>
+                            </div>
                           </td>
                           {result.stores.map((s) => {
                             const storeRow = s.matched.find((m) => m.item.id === row.item.id);
@@ -2274,6 +2554,7 @@ export default function HomePage() {
             </p>
           </div>
         </section>
+        )}
 
         <FeedbackSection
           theme={theme}

@@ -1481,3 +1481,55 @@ test('Mercado Pago: checkout processa cartão aprovado, traduz recusa, valida we
   assert.equal(dash.payments.approvedCount, 2);
   assert.equal(dash.payments.totalRevenueCents, 1280);
 });
+
+test('GET /v1/catalog/showcase retorna produtos por categoria com fotos reais e cacheia por região do CEP', async () => {
+  let searchCalls = 0;
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    adapterFactory: (store) => ({
+      async getRegionId() {
+        return `reg-${store.id}`;
+      },
+      async search(query) {
+        searchCalls += 1;
+        return [
+          {
+            skuId: `${store.id}-${query.slice(0, 6)}`,
+            productId: 'p1',
+            sellerId: '1',
+            name: `${query} Oficial 1L`,
+            brand: store.id === 'atacadao' ? 'Itambé' : 'Porto Alegre',
+            unitPriceCents: store.id === 'atacadao' ? 459 : 549,
+            effectivePriceCents: store.id === 'atacadao' ? 459 : 549,
+            measurementUnit: 'un',
+            unitMultiplier: 1,
+            imageUrl: 'https://atacadaobr.vteximg.com.br/arquivos/ids/12345/leite.jpg',
+            available: true,
+          },
+        ];
+      },
+      cartLink() {
+        return 'https://example.com';
+      },
+    }),
+  });
+
+  const res1 = await app.request('/v1/catalog/showcase?cep=30130010');
+  assert.equal(res1.status, 200);
+  const body1 = (await res1.json()) as any;
+  assert.ok(body1.items.length >= 30);
+  const leite = body1.items.find((i: any) => i.id === 'leite-integral');
+  assert.ok(leite);
+  assert.equal(leite.imageUrl, 'https://atacadaobr.vteximg.com.br/arquivos/ids/12345/leite.jpg');
+  assert.equal(leite.minPriceCents, 459);
+  assert.equal(leite.maxPriceCents, 549);
+
+  const callsAfterFirst = searchCalls;
+  assert.ok(callsAfterFirst > 0);
+
+  // Segunda chamada para o mesmo prefixo de CEP usa cache
+  const res2 = await app.request('/v1/catalog/showcase?cep=30130999');
+  assert.equal(res2.status, 200);
+  assert.equal(searchCalls, callsAfterFirst);
+});
