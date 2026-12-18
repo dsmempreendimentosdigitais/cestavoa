@@ -3,11 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { UpgradeModal, type AccountStatus } from '../components/UpgradeModal';
 import { FeedbackSection } from '../components/FeedbackSection';
-import { ShowcaseCatalog } from '../components/ShowcaseCatalog';
+import { ShowcaseCatalog, TrashSvg } from '../components/ShowcaseCatalog';
 import { RecipesBonusSection } from '../components/RecipesBonusSection';
 import {
   FALLBACK_SHOWCASE_ITEMS,
+  SHOWCASE_CATEGORIES,
   WEEKLY_PRESETS,
+  type ShowcaseCategory,
   type ShowcaseProduct,
 } from '../data/presets';
 import type { RecipeItem } from '../data/recipes';
@@ -323,18 +325,40 @@ function syncRawTextLineQuantity(currentRawText: string, rowIndex: number, nextQ
   return currentRawText;
 }
 
+function removeRawTextLine(currentRawText: string, rowIndex: number): string {
+  const lines = currentRawText.split(/\r?\n/);
+  let nonEmptyIdx = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed.length < 2) continue;
+    if (lines.length === 1 && /[,;]/.test(trimmed)) {
+      const parts = trimmed.split(/[,;]/).map((p) => p.trim()).filter((p) => p.length >= 2);
+      parts.splice(rowIndex, 1);
+      return parts.join('\n');
+    }
+    if (nonEmptyIdx === rowIndex) {
+      lines.splice(i, 1);
+      return lines.join('\n');
+    }
+    nonEmptyIdx += 1;
+  }
+  return currentRawText;
+}
+
 function QuantityControl({
   value,
   label,
   borderClass,
   inputBgClass,
   onChange,
+  onRemove,
 }: {
   value: number;
   label: string;
   borderClass: string;
   inputBgClass: string;
   onChange: (nextQty: number) => void;
+  onRemove: () => void;
 }) {
   const [draft, setDraft] = useState(String(value));
 
@@ -349,30 +373,39 @@ function QuantityControl({
     >
       <button
         type="button"
-        disabled={value <= 1}
-        onClick={() => onChange(Math.max(1, value - 1))}
-        aria-label={`Diminuir quantidade de ${label}`}
-        className="w-6 h-6 flex items-center justify-center font-bold hover:bg-black/5 disabled:opacity-35 cursor-pointer"
+        onClick={() => {
+          if (value <= 1) onRemove();
+          else onChange(value - 1);
+        }}
+        aria-label={value <= 1 ? `Zerar e excluir ${label}` : `Diminuir quantidade de ${label}`}
+        title={value <= 1 ? 'Zerar e excluir item' : 'Diminuir quantidade'}
+        className="w-6 h-6 flex items-center justify-center font-bold hover:bg-black/5 cursor-pointer"
       >
         −
       </button>
       <input
         type="number"
         inputMode="numeric"
-        min={1}
+        min={0}
         max={50}
         value={draft}
         onChange={(e) => {
           const raw = e.target.value;
           setDraft(raw);
           const parsed = parseInt(raw, 10);
+          if (parsed === 0) {
+            onRemove();
+            return;
+          }
           if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 50) {
             onChange(parsed);
           }
         }}
         onBlur={() => {
           const parsed = parseInt(draft, 10);
-          if (!Number.isFinite(parsed) || parsed < 1) {
+          if (parsed === 0) {
+            onRemove();
+          } else if (!Number.isFinite(parsed) || parsed < 1) {
             setDraft(String(value));
           } else if (parsed > 50) {
             setDraft('50');
@@ -382,7 +415,7 @@ function QuantityControl({
           }
         }}
         aria-label={`Editar quantidade de ${label}`}
-        className="w-9 h-6 text-center text-xs font-bold bg-transparent outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+        className="w-8 h-6 text-center text-xs font-bold bg-transparent outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
       />
       <button
         type="button"
@@ -625,6 +658,7 @@ function buildDemoComparison(cep: string, rawText: string): ComparisonPayload {
 export default function HomePage() {
   const [themeId, setThemeId] = useState<ThemeId>('branco');
   const [activeView, setActiveView] = useState<MainView>('vitrine');
+  const [activeCategory, setActiveCategory] = useState<'Todos' | ShowcaseCategory>('Todos');
   const [basket, setBasket] = useState<Record<string, number>>({});
   const [visualBrandItemId, setVisualBrandItemId] = useState<string | null>(null);
   const [failedRowImages, setFailedRowImages] = useState<Record<string, boolean>>({});
@@ -1372,6 +1406,83 @@ export default function HomePage() {
     }
   }
 
+  async function handleRemoveItem(itemId: string, rowIndex: number) {
+    setRawText((prev) => removeRawTextLine(prev, rowIndex));
+
+    const targetName = itemRows.find((r) => r.item.id === itemId)?.item.rawText?.toLowerCase() ?? '';
+    if (targetName) {
+      setBasket((prev) => {
+        const next = { ...prev };
+        for (const seed of FALLBACK_SHOWCASE_ITEMS) {
+          if (targetName.includes(seed.listLine.replace(/^\d+\s+/, '').toLowerCase())) {
+            delete next[seed.id];
+          }
+        }
+        return next;
+      });
+    }
+
+    setResult((prev) => {
+      const updatedStores = prev.stores
+        .map((store) => {
+          const matched = store.matched.filter((row) => row.item.id !== itemId);
+          const totalItems = Math.max(0, store.totalItems - 1);
+          const matchedCount = matched.filter((r) => r.selected !== null).length;
+          const totalCents = matched.reduce((sum, r) => sum + r.lineTotalCents, 0);
+          const belowMinOrder =
+            store.minOrderCents > 0 && totalCents > 0 && totalCents < store.minOrderCents;
+          return {
+            ...store,
+            matched,
+            matchedCount,
+            totalItems,
+            totalCents,
+            estimatedFullCents: totalCents + (store.missingEstimatedCents ?? 0),
+            belowMinOrder,
+          };
+        })
+        .sort((a, b) => {
+          if (a.estimatedFullCents !== b.estimatedFullCents) {
+            return a.estimatedFullCents - b.estimatedFullCents;
+          }
+          return a.totalCents - b.totalCents;
+        });
+
+      const best = updatedStores[0];
+      const last = updatedStores[updatedStores.length - 1];
+      const savingsCents = best && last ? Math.max(0, last.totalCents - best.totalCents) : 0;
+      const savingsPercent =
+        last && last.totalCents > 0 ? Math.round((savingsCents / last.totalCents) * 100) : 0;
+
+      return {
+        ...prev,
+        stores: updatedStores,
+        cheapestStoreId: best?.storeId ?? null,
+        savingsCents,
+        comparedAgainstStoreName: last?.storeName ?? null,
+        savingsPercent,
+      };
+    });
+
+    if (!offlineDemo && result.comparisonId !== 'demo-local') {
+      try {
+        const res = await fetch(`${apiBase}/v1/match/remove-item`, {
+          method: 'POST',
+          headers: buildAuthHeaders(),
+          body: JSON.stringify({
+            comparisonId: result.comparisonId,
+            itemId,
+          }),
+        });
+        if (res.ok) {
+          setResult((await res.json()) as ComparisonPayload);
+        }
+      } catch {
+        // mantém remoção otimista local
+      }
+    }
+  }
+
   const bestStore = result.stores[0];
   const activeStore =
     result.stores.find((s) => s.storeId === selectedStoreId) ?? bestStore;
@@ -1387,7 +1498,7 @@ export default function HomePage() {
     <div className={`min-h-screen transition-colors duration-200 ${theme.pageBg}`}>
       {/* Header */}
       <header className={`border-b ${theme.border} ${theme.headerBg}`}>
-        <div className="max-w-5xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <img
               src={themeId === 'noturno' ? '/logo-mark-dark.png' : '/logo-mark.png'}
@@ -1445,7 +1556,7 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
+      <main className="max-w-7xl mx-auto px-4 py-5 space-y-5">
         {/* Faixa de status do plano + economia acumulada */}
         <div
           className={`rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${theme.border} ${theme.cardBg}`}
@@ -1561,279 +1672,270 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Navegação principal: Vitrine com Fotos / Colar Lista & Comparar / Bônus Receitas */}
-        <div
-          className={`rounded-2xl border p-3 space-y-3 ${theme.border} ${theme.cardBg}`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Modos de compra Cesta Voa">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeView === 'vitrine'}
-                onClick={() => setActiveView('vitrine')}
-                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                  activeView === 'vitrine' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
-                }`}
-              >
-                1. Montar Lista com Fotos
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeView === 'comparador'}
-                onClick={() => setActiveView('comparador')}
-                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                  activeView === 'comparador' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
-                }`}
-              >
-                2. Comparar &amp; Ir para o Carrinho
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeView === 'receitas'}
-                onClick={() => setActiveView('receitas')}
-                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                  activeView === 'receitas' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
-                }`}
-              >
-                3. Receitas Bônus (56)
-              </button>
-            </div>
+        {/* Layout principal com Menu Lateral Esquerdo + Área de Conteúdo */}
+        <div className="flex flex-col lg:flex-row gap-5 items-start">
+          {/* Menu Lateral Esquerdo */}
+          <aside className="w-full lg:w-64 lg:sticky lg:top-4 shrink-0 space-y-3">
+            <div className={`rounded-2xl border p-3.5 space-y-3 ${theme.border} ${theme.cardBg}`}>
+              <div>
+                <label htmlFor="side-cep-input" className={`block text-[11px] font-bold uppercase tracking-wide mb-1 ${theme.textMuted}`}>
+                  CEP em BH
+                </label>
+                <input
+                  id="side-cep-input"
+                  type="text"
+                  value={cep}
+                  onChange={(e) => setCep(e.target.value)}
+                  placeholder="30130-010"
+                  className={`w-full rounded-xl border px-3 py-1.5 text-xs font-semibold ${theme.inputBg}`}
+                />
+              </div>
 
-            <div className="flex items-center gap-2 text-xs">
-              <label htmlFor="top-cep-input" className={`font-semibold ${theme.textMuted}`}>
-                CEP BH:
-              </label>
-              <input
-                id="top-cep-input"
-                type="text"
-                value={cep}
-                onChange={(e) => setCep(e.target.value)}
-                className={`w-28 rounded-lg border px-2.5 py-1 text-xs font-semibold ${theme.inputBg}`}
-              />
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-black/5 space-y-1.5">
-            <div className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>
-              Listas prontas da semana (clique para comparar na hora):
-            </div>
-            <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-1">
-              {WEEKLY_PRESETS.map((preset) => (
+              <div className="space-y-1.5" role="tablist" aria-label="Modos de compra Cesta Voa">
+                <div className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>
+                  Navegação
+                </div>
                 <button
-                  key={preset.id}
                   type="button"
-                  onClick={() => handleSelectWeeklyPreset(preset.text, true)}
-                  title={preset.subtitle}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer shrink-0 ${theme.presetBtn}`}
+                  role="tab"
+                  aria-selected={activeView === 'vitrine'}
+                  onClick={() => setActiveView('vitrine')}
+                  className={`w-full text-left px-3 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer flex items-center justify-between ${
+                    activeView === 'vitrine' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
+                  }`}
                 >
-                  <span>{preset.label}</span>
-                  <span className={`ml-1.5 text-[11px] ${theme.textMuted}`}>• {preset.badge}</span>
+                  <span>1. Montar Lista com Fotos</span>
+                  {Object.keys(basket).length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-white/25">
+                      {Object.keys(basket).length}
+                    </span>
+                  )}
                 </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {activeView === 'vitrine' && (
-          <ShowcaseCatalog
-            apiBase={apiBase}
-            cep={cep}
-            theme={theme}
-            basket={basket}
-            onChangeQty={handleShowcaseQtyChange}
-            onCompareBasket={handleCompareBasket}
-            onSwitchToList={() => setActiveView('comparador')}
-          />
-        )}
-
-        {activeView === 'receitas' && (
-          <RecipesBonusSection
-            theme={theme}
-            hasFullAccess={accountStatus.hasFullAccess}
-            onUseRecipeList={handleUseRecipeList}
-            onRequireUpgrade={(msg) => {
-              setUpgradeBlockMessage(msg);
-              setUpgradeModalMode(accountStatus.trialUsed ? 'plans' : 'trial');
-              setUpgradeModalOpen(true);
-            }}
-          />
-        )}
-
-        {/* Hero + Input (esquerda) e Resultados (direita) */}
-        {activeView === 'comparador' && (
-        <section className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-          <div className="md:col-span-5 space-y-4">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className={`inline-block px-3 py-1 rounded-full text-xs font-semibold ${theme.heroPill}`}>
-                Do cardápio ao carrinho em 60 segundos
-              </span>
-              <span className={`text-xs ${theme.textMuted}`}>
-                Em breve: Verdemar &amp; Villefort
-              </span>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeView === 'comparador'}
+                  onClick={() => setActiveView('comparador')}
+                  className={`w-full text-left px-3 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                    activeView === 'comparador' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
+                  }`}
+                >
+                  2. Comparar &amp; Ir p/ Carrinho
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeView === 'receitas'}
+                  onClick={() => setActiveView('receitas')}
+                  className={`w-full text-left px-3 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                    activeView === 'receitas' ? `${theme.winnerButton} border-transparent` : theme.presetBtn
+                  }`}
+                >
+                  3. Receitas Bônus (56)
+                </button>
+              </div>
             </div>
 
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight">
-              Compare sua compra inteira nos mercados de BH antes de encher o carrinho.
-            </h1>
-            <p className={`text-sm ${theme.textSecondary}`}>
-              Cole sua lista livre, ajuste suas marcas favoritas e abra o carrinho já montado no mercado mais barato para o seu CEP.
-            </p>
+            {/* Categorias na lateral esquerda */}
+            <div className={`rounded-2xl border p-3.5 space-y-2 ${theme.border} ${theme.cardBg}`}>
+              <div className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>
+                Categorias do Mercado
+              </div>
+              <div className="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible pb-1 lg:pb-0">
+                {SHOWCASE_CATEGORIES.map((cat) => {
+                  const isActive = activeView === 'vitrine' && activeCategory === cat;
+                  const count =
+                    cat === 'Todos'
+                      ? FALLBACK_SHOWCASE_ITEMS.length
+                      : FALLBACK_SHOWCASE_ITEMS.filter((i) => i.category === cat).length;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        setActiveCategory(cat);
+                        setActiveView('vitrine');
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-between gap-2 shrink-0 lg:w-full text-left ${
+                        isActive ? theme.winnerButton : `hover:bg-black/5 ${theme.textSecondary}`
+                      }`}
+                    >
+                      <span className="truncate">{cat}</span>
+                      <span className={`text-[11px] tabular-nums ${isActive ? 'opacity-90' : theme.textMuted}`}>
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-            <div className={`border rounded-2xl p-4 space-y-3 ${theme.border} ${theme.cardBg}`}>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className={`text-xs font-semibold ${theme.textSecondary}`} htmlFor="cep-input">
-                    CEP em BH
-                  </label>
+            {/* Listas Prontas da Semana na lateral esquerda */}
+            <div className={`rounded-2xl border p-3.5 space-y-2 ${theme.border} ${theme.cardBg}`}>
+              <div className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>
+                Listas Prontas da Semana
+              </div>
+              <div className="flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-visible pb-1 lg:pb-0">
+                {WEEKLY_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleSelectWeeklyPreset(preset.text, true)}
+                    title={preset.subtitle}
+                    className={`px-2.5 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer shrink-0 lg:w-full text-left ${theme.presetBtn}`}
+                  >
+                    <div className="font-bold leading-tight">{preset.label}</div>
+                    <div className={`text-[11px] truncate ${theme.textMuted}`}>{preset.subtitle}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </aside>
+
+          {/* Área Principal Direita */}
+          <div className="flex-1 min-w-0 w-full space-y-5">
+            {activeView === 'vitrine' && (
+              <ShowcaseCatalog
+                apiBase={apiBase}
+                cep={cep}
+                theme={theme}
+                activeCategory={activeCategory}
+                basket={basket}
+                onChangeQty={handleShowcaseQtyChange}
+                onCompareBasket={handleCompareBasket}
+                onSwitchToList={() => setActiveView('comparador')}
+              />
+            )}
+
+            {activeView === 'receitas' && (
+              <RecipesBonusSection
+                theme={theme}
+                hasFullAccess={accountStatus.hasFullAccess}
+                onUseRecipeList={handleUseRecipeList}
+                onRequireUpgrade={(msg) => {
+                  setUpgradeBlockMessage(msg);
+                  setUpgradeModalMode(accountStatus.trialUsed ? 'plans' : 'trial');
+                  setUpgradeModalOpen(true);
+                }}
+              />
+            )}
+
+            {/* Comparador: Editor de Lista no topo + Resultados ocupando 100% da largura */}
+            {activeView === 'comparador' && (
+            <section className="space-y-4">
+              <div className={`border rounded-2xl p-4 space-y-3 ${theme.border} ${theme.cardBg}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${theme.heroPill}`}>
+                      Do cardápio ao carrinho em 60 segundos
+                    </span>
+                    <h1 className="text-lg sm:text-xl font-extrabold tracking-tight mt-1">
+                      Sua lista comparada nos 3 mercados de BH
+                    </h1>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setActiveView('vitrine')}
-                    className={`text-xs underline font-semibold cursor-pointer ${theme.winnerAccent}`}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${theme.presetBtn}`}
                   >
-                    + Escolher por foto
+                    + Adicionar produtos com foto
                   </button>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {WEEKLY_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => setRawText(preset.text)}
-                      className={`px-2.5 py-1 rounded-lg text-xs border font-medium transition cursor-pointer ${theme.presetBtn}`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
 
-              <input
-                id="cep-input"
-                type="text"
-                value={cep}
-                onChange={(e) => setCep(e.target.value)}
-                placeholder="30130-010"
-                className={`w-full rounded-xl border px-3 py-2 text-sm ${theme.inputBg}`}
-              />
-
-              <textarea
-                rows={5}
-                value={rawText}
-                onChange={(e) => setRawText(e.target.value)}
-                placeholder="5 caixas de leite integral&#10;1 arroz branco 5kg&#10;1kg banana prata"
-                className={`w-full rounded-xl border p-3 text-xs sm:text-sm ${theme.inputBg}`}
-              />
-
-              {!accountStatus.hasFullAccess && (
-                <div
-                  className={`rounded-xl border px-3 py-2 text-xs space-y-1.5 ${
-                    liveItemCount > accountStatus.freeMaxItems ||
-                    accountStatus.comparisonsUsedThisMonth >= accountStatus.freeComparisonsLimit
-                      ? 'border-[#F59E0B] bg-[#FEF3C7] text-[#92400E]'
-                      : `${theme.border} ${theme.tableHeadBg}`
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 font-semibold">
-                    <span>
-                      Regras do plano gratuito ({liveItemCount}/{accountStatus.freeMaxItems} itens •{' '}
-                      {accountStatus.comparisonsUsedThisMonth}/
-                      {accountStatus.freeComparisonsLimit} comparações/mês)
-                    </span>
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+                  <div className="lg:col-span-8 space-y-2">
+                    <textarea
+                      rows={4}
+                      value={rawText}
+                      onChange={(e) => setRawText(e.target.value)}
+                      placeholder="5 caixas de leite integral&#10;1 arroz branco 5kg&#10;1kg banana prata"
+                      className={`w-full rounded-xl border p-3 text-xs sm:text-sm ${theme.inputBg}`}
+                    />
                   </div>
-                  <p>
-                    Você pode adicionar até 10 itens no plano gratuito e fazer até 2 comparações por
-                    mês.
-                  </p>
-                  {liveItemCount > accountStatus.freeMaxItems && (
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setUpgradeBlockMessage(
-                            `Sua lista tem ${liveItemCount} itens. No plano gratuito o limite é de até 10 itens e 2 comparações por mês.`
-                          );
-                          setUpgradeModalMode('trial');
-                          setUpgradeModalOpen(true);
-                        }}
-                        className="px-2.5 py-1 rounded-lg font-bold bg-[#15803D] text-white"
+                  <div className="lg:col-span-4 space-y-2">
+                    {!accountStatus.hasFullAccess && (
+                      <div
+                        className={`rounded-xl border px-3 py-2 text-xs space-y-1 ${
+                          liveItemCount > accountStatus.freeMaxItems ||
+                          accountStatus.comparisonsUsedThisMonth >= accountStatus.freeComparisonsLimit
+                            ? 'border-[#F59E0B] bg-[#FEF3C7] text-[#92400E]'
+                            : `${theme.border} ${theme.tableHeadBg}`
+                        }`}
                       >
-                        Ativar 7 dias grátis
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setUpgradeBlockMessage(
-                            `Libere esta lista de ${liveItemCount} itens por R$ 2,90 via Pix ou ative 7 dias grátis.`
-                          );
-                          setUpgradeModalMode('plans');
-                          setUpgradeModalOpen(true);
-                        }}
-                        className="px-2.5 py-1 rounded-lg font-bold bg-white/80 text-[#92400E] border border-[#F59E0B]"
-                      >
-                        Liberar com Pix R$ 2,90
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {errorMsg && <p className="text-xs font-medium text-[#DC2626]">{errorMsg}</p>}
-
-              <button
-                type="button"
-                onClick={() => handleCompare(false)}
-                disabled={loading}
-                className={`w-full py-2.5 rounded-xl text-sm font-bold transition disabled:opacity-60 ${theme.ctaPrimary}`}
-              >
-                {loading ? 'Comparando nos 3 mercados...' : 'Comparar nos 3 mercados'}
-              </button>
-            </div>
-
-            {history.length > 0 && (
-              <div className={`border rounded-2xl p-4 space-y-2.5 ${theme.border} ${theme.cardBg}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className={`text-xs font-bold uppercase tracking-wide ${theme.textSecondary}`}>
-                    Suas últimas listas
-                  </span>
-                  <span className={`text-xs ${theme.textMuted}`}>Clique para recarregar</span>
-                </div>
-                <div className="space-y-1.5">
-                  {history.map((h) => (
-                    <div
-                      key={h.id}
-                      className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-xs ${theme.border}`}
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold truncate">
-                          {h.itemCount} {h.itemCount === 1 ? 'item' : 'itens'} • {h.cheapestStoreName}
+                        <div className="font-semibold">
+                          Plano gratuito: {liveItemCount}/{accountStatus.freeMaxItems} itens •{' '}
+                          {accountStatus.comparisonsUsedThisMonth}/
+                          {accountStatus.freeComparisonsLimit} comp./mês
                         </div>
-                        <div className={`text-xs truncate ${theme.textMuted}`}>
-                          CEP {h.cep}
-                          {h.savingsCents > 0 ? ` • Economia ${brl(h.savingsCents)}` : ''}
-                        </div>
+                        {liveItemCount > accountStatus.freeMaxItems && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUpgradeBlockMessage(
+                                  `Sua lista tem ${liveItemCount} itens. No plano gratuito o limite é de até 10 itens e 2 comparações por mês.`
+                                );
+                                setUpgradeModalMode('trial');
+                                setUpgradeModalOpen(true);
+                              }}
+                              className="px-2 py-1 rounded-lg font-bold bg-[#15803D] text-white"
+                            >
+                              Ativar 7 dias grátis
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUpgradeBlockMessage(
+                                  `Libere esta lista de ${liveItemCount} itens por R$ 2,90 via Pix ou ative 7 dias grátis.`
+                                );
+                                setUpgradeModalMode('plans');
+                                setUpgradeModalOpen(true);
+                              }}
+                              className="px-2 py-1 rounded-lg font-bold bg-white/80 text-[#92400E] border border-[#F59E0B]"
+                            >
+                              Pix R$ 2,90
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCep(h.cep);
-                          setRawText(h.rawText);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg border font-semibold shrink-0 transition ${theme.presetBtn}`}
-                      >
-                        Carregar
-                      </button>
-                    </div>
-                  ))}
+                    )}
+
+                    {errorMsg && <p className="text-xs font-medium text-[#DC2626]">{errorMsg}</p>}
+
+                    <button
+                      type="button"
+                      onClick={() => handleCompare(false)}
+                      disabled={loading}
+                      className={`w-full py-2.5 rounded-xl text-sm font-bold transition disabled:opacity-60 cursor-pointer ${theme.ctaPrimary}`}
+                    >
+                      {loading ? 'Comparando nos 3 mercados...' : 'Comparar nos 3 mercados'}
+                    </button>
+
+                    {history.length > 0 && (
+                      <div className="pt-1 space-y-1">
+                        <div className={`text-[11px] font-bold uppercase ${theme.textMuted}`}>
+                          Última lista salva:
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCep(history[0].cep);
+                            setRawText(history[0].rawText);
+                          }}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${theme.presetBtn}`}
+                        >
+                          <span className="truncate">
+                            {history[0].itemCount} itens • {history[0].cheapestStoreName}
+                          </span>
+                          <span className="underline shrink-0">Recarregar</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* Results Column (mesmo formato aprovado) */}
-          <div className="md:col-span-7 space-y-4">
+              <div className="space-y-4">
             {loading && progress && (
               <div
                 aria-live="polite"
@@ -2072,19 +2174,19 @@ export default function HomePage() {
                   {freshnessLabel} ({quotedTime})
                 </span>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
+              <div>
+                <table className="w-full table-fixed text-left text-xs border-collapse">
                   <thead>
                     <tr className={`border-b ${theme.border} ${theme.tableHeadBg}`}>
-                      <th className="py-2.5 px-4 font-semibold">Item / Trocar marca</th>
+                      <th className="py-2.5 px-3 sm:px-4 font-semibold w-auto">Item / Trocar marca</th>
                       {result.stores.map((s) => {
                         const isColSelected = s.storeId === activeStore?.storeId;
                         return (
-                          <th key={s.storeId} className="py-2.5 px-3 font-semibold text-right">
+                          <th key={s.storeId} className="py-2.5 px-1.5 sm:px-3 font-semibold text-right w-[68px] sm:w-[94px]">
                             <button
                               type="button"
                               onClick={() => setSelectedStoreId(s.storeId)}
-                              className={`hover:underline cursor-pointer ${
+                              className={`hover:underline cursor-pointer leading-tight ${
                                 isColSelected ? `underline font-bold ${theme.winnerAccent}` : ''
                               }`}
                             >
@@ -2106,8 +2208,8 @@ export default function HomePage() {
                       const displayQty = activeRow.cartQuantity ?? row.item.quantity;
                       return (
                         <tr key={row.item.id}>
-                          <td className="py-3 px-4">
-                            <div className="flex items-start gap-3">
+                          <td className="py-3 px-3 sm:px-4 min-w-0">
+                            <div className="flex items-start gap-2.5">
                               {sel?.imageUrl && !failedRowImages[`${row.item.id}:${sel.skuId}`] ? (
                                 <img
                                   src={sel.imageUrl}
@@ -2119,15 +2221,15 @@ export default function HomePage() {
                                       [`${row.item.id}:${sel.skuId}`]: true,
                                     }))
                                   }
-                                  className="w-12 h-12 rounded-xl border border-[#E2E8F0] bg-white object-contain p-1 shrink-0"
+                                  className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl border border-[#E2E8F0] bg-white object-contain p-1 shrink-0"
                                 />
                               ) : (
-                                <div className="w-12 h-12 rounded-xl border border-[#E2E8F0] bg-white flex items-center justify-center text-lg shrink-0">
+                                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl border border-[#E2E8F0] bg-white flex items-center justify-center text-lg shrink-0">
                                   🛒
                                 </div>
                               )}
                               <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <QuantityControl
                                 value={displayQty}
                                 label={formatItemNameWithoutQty(row.item)}
@@ -2136,7 +2238,17 @@ export default function HomePage() {
                                 onChange={(nextQty) =>
                                   handleUpdateQuantity(row.item.id, nextQty, rowIndex)
                                 }
+                                onRemove={() => void handleRemoveItem(row.item.id, rowIndex)}
                               />
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveItem(row.item.id, rowIndex)}
+                                aria-label={`Excluir ${formatItemNameWithoutQty(row.item)}`}
+                                title="Excluir item da lista"
+                                className="p-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] transition cursor-pointer"
+                              >
+                                <TrashSvg />
+                              </button>
                               <span className={`font-semibold ${theme.textPrimary}`}>
                                 {formatItemNameWithoutQty(row.item)}
                               </span>
@@ -2316,7 +2428,7 @@ export default function HomePage() {
                                       e.target.value
                                     )
                                   }
-                                  className={`rounded-lg border px-2 py-1 text-xs max-w-[260px] sm:max-w-[340px] truncate ${theme.inputBg}`}
+                                  className={`rounded-lg border px-2 py-1 text-xs w-full max-w-[340px] truncate ${theme.inputBg}`}
                                 >
                                   {[sel, ...activeRow.alternatives]
                                     .filter((c): c is Candidate => Boolean(c))
@@ -2344,7 +2456,7 @@ export default function HomePage() {
                                       );
                                     }
                                   }}
-                                  className={`rounded-lg border px-2 py-1 text-xs max-w-[260px] sm:max-w-[340px] truncate ${theme.inputBg}`}
+                                  className={`rounded-lg border px-2 py-1 text-xs w-full max-w-[340px] truncate ${theme.inputBg}`}
                                 >
                                   <option value="">Escolher parecido manualmente ({suggestions.length})...</option>
                                   {suggestions.map((opt) => (
@@ -2365,7 +2477,7 @@ export default function HomePage() {
                             return (
                               <td
                                 key={s.storeId}
-                                className={`py-3 px-3 text-right tabular-nums ${
+                                className={`py-3 px-1.5 sm:px-3 text-right tabular-nums whitespace-nowrap ${
                                   isColSelected ? 'font-bold' : ''
                                 }`}
                               >
@@ -2555,6 +2667,8 @@ export default function HomePage() {
           </div>
         </section>
         )}
+          </div>
+        </div>
 
         <FeedbackSection
           theme={theme}

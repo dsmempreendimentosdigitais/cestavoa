@@ -72,6 +72,25 @@ export interface PaymentRecord {
   updatedAt: string;
 }
 
+export interface CatalogProductRecord {
+  id: string;
+  name: string;
+  unit: string;
+  category: string;
+  listLine: string;
+  searchQuery: string;
+  imageUrl: string | null;
+  minPriceCents: number | null;
+  maxPriceCents: number | null;
+  bestStoreName: string | null;
+  sampleBrand: string | null;
+  sampleName: string | null;
+  unitPriceLabel: string | null;
+  discountPercent: number | null;
+  availableStores: string[];
+  syncedAt: string;
+}
+
 export interface AuthCodeRecord {
   id: string;
   email: string;
@@ -303,6 +322,8 @@ export interface Repository {
     email: string,
     planChoice: 'pro_monthly' | 'pro_yearly' | 'pix_single'
   ): Promise<AccountRecord>;
+  listCatalogProducts(category?: string): Promise<CatalogProductRecord[]>;
+  upsertCatalogProducts(records: CatalogProductRecord[]): Promise<void>;
   getAdminDashboardMetrics(): Promise<AdminDashboardMetrics>;
 }
 
@@ -338,6 +359,7 @@ export class InMemoryRepository implements Repository {
   private readonly siteReviews: SiteReviewRecord[] = [];
   private readonly supportMessages: SupportMessageRecord[] = [];
   private readonly payments: PaymentRecord[] = [];
+  private readonly catalogProducts = new Map<string, CatalogProductRecord>();
 
   async getActiveStores(): Promise<StoreConfig[]> {
     return this.stores.filter((s) => s.active);
@@ -735,6 +757,21 @@ export class InMemoryRepository implements Repository {
     rec.status = 'resolved';
     rec.resolvedAt = new Date().toISOString();
     return true;
+  }
+
+  async listCatalogProducts(category?: string): Promise<CatalogProductRecord[]> {
+    const all = Array.from(this.catalogProducts.values()).map((r) => ({
+      ...r,
+      availableStores: [...r.availableStores],
+    }));
+    if (!category || category === 'Todos') return all;
+    return all.filter((r) => r.category === category);
+  }
+
+  async upsertCatalogProducts(records: CatalogProductRecord[]): Promise<void> {
+    for (const r of records) {
+      this.catalogProducts.set(r.id, { ...r, availableStores: [...r.availableStores] });
+    }
   }
 
   async createPaymentRecord(input: {
@@ -1840,6 +1877,77 @@ export class SupabaseRepository implements Repository {
       return this.fallback.grantPaidPlanAccess(accountKey, cleanEmail, planChoice);
     }
     return this.mapAccountRow(updated as Record<string, unknown>);
+  }
+
+  async listCatalogProducts(category?: string): Promise<CatalogProductRecord[]> {
+    let query = this.client
+      .from('catalog_products')
+      .select('*')
+      .order('name', { ascending: true });
+    if (category && category !== 'Todos') {
+      query = query.eq('category', category);
+    }
+    const { data, error } = await query.limit(500);
+    if (error) return this.fallback.listCatalogProducts(category);
+
+    return (data ?? []).map((row) => ({
+      id: String(row.id),
+      name: String(row.name),
+      unit: String(row.unit),
+      category: String(row.category),
+      listLine: String(row.list_line),
+      searchQuery: String(row.search_query),
+      imageUrl: (row.image_url as string | null) ?? null,
+      minPriceCents:
+        row.min_price_cents !== null && row.min_price_cents !== undefined
+          ? Number(row.min_price_cents)
+          : null,
+      maxPriceCents:
+        row.max_price_cents !== null && row.max_price_cents !== undefined
+          ? Number(row.max_price_cents)
+          : null,
+      bestStoreName: (row.best_store_name as string | null) ?? null,
+      sampleBrand: (row.sample_brand as string | null) ?? null,
+      sampleName: (row.sample_name as string | null) ?? null,
+      unitPriceLabel: (row.unit_price_label as string | null) ?? null,
+      discountPercent:
+        row.discount_percent !== null && row.discount_percent !== undefined
+          ? Number(row.discount_percent)
+          : null,
+      availableStores: Array.isArray(row.available_stores)
+        ? (row.available_stores as string[])
+        : [],
+      syncedAt: String(row.synced_at ?? new Date().toISOString()),
+    }));
+  }
+
+  async upsertCatalogProducts(records: CatalogProductRecord[]): Promise<void> {
+    if (records.length === 0) return;
+    await this.fallback.upsertCatalogProducts(records);
+
+    const rows = records.map((r) => ({
+      id: r.id,
+      name: r.name,
+      unit: r.unit,
+      category: r.category,
+      list_line: r.listLine,
+      search_query: r.searchQuery,
+      image_url: r.imageUrl,
+      min_price_cents: r.minPriceCents,
+      max_price_cents: r.maxPriceCents,
+      best_store_name: r.bestStoreName,
+      sample_brand: r.sampleBrand,
+      sample_name: r.sampleName,
+      unit_price_label: r.unitPriceLabel,
+      discount_percent: r.discountPercent,
+      available_stores: r.availableStores,
+      synced_at: r.syncedAt,
+    }));
+
+    for (let i = 0; i < rows.length; i += 50) {
+      const chunk = rows.slice(i, i + 50);
+      await this.client.from('catalog_products').upsert(chunk, { onConflict: 'id' });
+    }
   }
 
   async getAdminDashboardMetrics(): Promise<AdminDashboardMetrics> {

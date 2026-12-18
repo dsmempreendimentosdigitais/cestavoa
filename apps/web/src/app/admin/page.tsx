@@ -120,6 +120,8 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(false);
   const [metrics, setMetrics] = useState<AdminMetrics | null>(null);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   const loadDashboard = useCallback(
     async (authToken: string) => {
@@ -220,6 +222,36 @@ export default function AdminPage() {
     await loadDashboard(token);
   }
 
+  async function handleSyncCatalog() {
+    if (!token) return;
+    setSyncingCatalog(true);
+    setSyncMsg(null);
+    try {
+      const res = await fetch(`${apiBase}/v1/admin/catalog/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-token': token },
+        body: JSON.stringify({ force: false }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        syncedCount?: number;
+        totalCount?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setSyncMsg(data.error ?? 'Erro ao sincronizar catálogo.');
+        return;
+      }
+      setSyncMsg(
+        `Catálogo sincronizado! ${data.syncedCount ?? 0} atualizados (${data.totalCount ?? 0} itens salvos no banco).`
+      );
+    } catch {
+      setSyncMsg('Sem conexão com a API.');
+    } finally {
+      setSyncingCatalog(false);
+    }
+  }
+
   if (!token) {
     return (
       <main className="min-h-screen bg-[#FAF8F4] text-[#1C1917] flex items-center justify-center p-4">
@@ -308,7 +340,15 @@ export default function AdminPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingCatalog}
+              onClick={handleSyncCatalog}
+              className="px-3 py-1.5 rounded-xl border border-[#15803D] text-[#15803D] text-xs font-bold bg-[#ECFDF5] disabled:opacity-50 cursor-pointer"
+            >
+              {syncingCatalog ? 'Sincronizando fotos...' : 'Sincronizar Catálogo (Fotos)'}
+            </button>
             <a
               href="/"
               className="px-3 py-1.5 rounded-xl border border-[#E7E2D8] text-xs font-semibold bg-[#FAF8F4]"
@@ -335,6 +375,11 @@ export default function AdminPage() {
       </header>
 
       <div className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+        {syncMsg && (
+          <div className="rounded-xl border border-[#15803D] bg-[#ECFDF5] text-[#14532D] px-4 py-2.5 text-xs font-semibold">
+            {syncMsg}
+          </div>
+        )}
         {metrics?.diagnostics && metrics.diagnostics.errors.length > 0 && (
           <div className="rounded-2xl border border-[#DC2626] bg-[#FEF2F2] text-[#991B1B] p-4 text-xs space-y-1">
             <div className="font-bold">

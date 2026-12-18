@@ -7,6 +7,7 @@ import { createCache, type CacheStore } from './lib/cache.js';
 import { createRepository, SupabaseRepository, type Repository } from './lib/repository.js';
 import {
   compareShoppingList,
+  removeItemFromComparison,
   searchBrandInComparison,
   swapBrandInComparison,
   updateItemQuantityInComparison,
@@ -44,7 +45,7 @@ import {
   verifyAdminToken,
 } from './services/adminAuth.js';
 import { runEmailDripBatch } from './services/drip.js';
-import { getShowcaseCatalog } from './services/showcase.js';
+import { getShowcaseCatalog, syncShowcaseCatalog } from './services/showcase.js';
 import {
   formatComparisonWhatsAppMessage,
   verifyWebhookSignature,
@@ -116,7 +117,12 @@ const searchBrandSchema = z.object({
 const updateQuantitySchema = z.object({
   comparisonId: z.string().uuid(),
   itemId: z.string().min(1),
-  quantity: z.number().int().min(1).max(50),
+  quantity: z.number().int().min(0).max(50),
+});
+
+const removeItemSchema = z.object({
+  comparisonId: z.string().uuid(),
+  itemId: z.string().min(1),
 });
 
 const trialSchema = z.object({
@@ -262,11 +268,13 @@ export function createApp(deps: AppDependencies = {}) {
 
   app.get('/v1/catalog/showcase', async (c) => {
     const cep = c.req.query('cep') ?? '30130010';
+    const category = c.req.query('category');
     const data = await getShowcaseCatalog({
       repo,
       cache,
       adapterFactory: deps.adapterFactory,
       cep,
+      category,
     });
     return c.json(data);
   });
@@ -646,6 +654,32 @@ export function createApp(deps: AppDependencies = {}) {
     }
     const metrics = await repo.getAdminDashboardMetrics();
     return c.json({ ok: true, adminEmail: verified.email, metrics });
+  });
+
+  app.post('/v1/admin/catalog/sync', async (c) => {
+    const token = c.req.header('x-admin-token')?.trim() ?? '';
+    const verified = token ? verifyAdminToken(token, adminOpts) : null;
+    if (!verified) {
+      return c.json({ error: 'Não autorizado.' }, 401);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      cep?: string;
+      category?: string;
+      force?: boolean;
+    };
+    const out = await syncShowcaseCatalog({
+      repo,
+      cache,
+      adapterFactory: deps.adapterFactory,
+      cep: body.cep,
+      category: body.category,
+      force: Boolean(body.force),
+    });
+    return c.json({
+      ok: true,
+      syncedCount: out.syncedCount,
+      totalCount: out.records.length,
+    });
   });
 
   app.post('/v1/admin/support/:id/resolve', async (c) => {
@@ -1186,6 +1220,27 @@ export function createApp(deps: AppDependencies = {}) {
 
     try {
       const updated = await updateItemQuantityInComparison(parsed.data, {
+        repo,
+        cache,
+        adapterFactory: deps.adapterFactory,
+        publicBaseUrl: deps.publicBaseUrl,
+        delayMs: deps.delayMs,
+      });
+      return c.json(updated);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404);
+    }
+  });
+
+  app.post('/v1/match/remove-item', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = removeItemSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Parâmetros inválidos para remover item.' }, 400);
+    }
+
+    try {
+      const updated = await removeItemFromComparison(parsed.data, {
         repo,
         cache,
         adapterFactory: deps.adapterFactory,

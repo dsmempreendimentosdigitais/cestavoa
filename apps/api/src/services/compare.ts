@@ -875,11 +875,103 @@ export interface UpdateQuantityInput {
   quantity: number;
 }
 
-/** Atualiza a quantidade de um item em todos os mercados sem refazer busca nem consumir cota. */
+export interface RemoveItemInput {
+  comparisonId: string;
+  itemId: string;
+}
+
+/** Remove completamente um item da comparação e recalcula totais, links e economia sem consumir cota. */
+export async function removeItemFromComparison(
+  input: RemoveItemInput,
+  deps: CompareDependencies
+): Promise<ComparisonResponse> {
+  const comparison = await deps.repo.getComparison(input.comparisonId);
+  if (!comparison) {
+    throw new Error('Comparação não encontrada.');
+  }
+
+  const prevCount = comparison.items.length;
+  comparison.items = comparison.items.filter((item) => item.id !== input.itemId);
+  if (comparison.items.length === prevCount) {
+    throw new Error('Item não encontrado nesta comparação.');
+  }
+
+  const stores = await deps.repo.getActiveStores();
+  const storeMap = new Map(stores.map((s) => [s.id, s]));
+  const adapterFactory = deps.adapterFactory ?? defaultAdapterFactory;
+  const publicBase = (
+    deps.publicBaseUrl ??
+    process.env.PUBLIC_BASE_URL ??
+    'http://localhost:3001'
+  ).replace(/\/$/, '');
+
+  for (const storeRes of comparison.stores) {
+    storeRes.matched = storeRes.matched.filter((m) => m.item.id !== input.itemId);
+    storeRes.missing = storeRes.missing.filter((m) => m.id !== input.itemId);
+    storeRes.lowConfidence = storeRes.lowConfidence.filter((m) => m.item.id !== input.itemId);
+    storeRes.totalItems = comparison.items.length;
+    storeRes.matchedCount = storeRes.matched.filter((m) => m.selected !== null).length;
+    storeRes.totalCents = storeRes.matched.reduce((sum, m) => sum + m.lineTotalCents, 0);
+    storeRes.belowMinOrder =
+      storeRes.minOrderCents > 0 &&
+      storeRes.totalCents > 0 &&
+      storeRes.totalCents < storeRes.minOrderCents;
+
+    const storeCfg = storeMap.get(storeRes.storeId);
+    if (storeCfg && storeRes.matchedCount > 0) {
+      const adapter = adapterFactory(storeCfg);
+      storeRes.rawCartUrl = buildRawCartUrl(adapter, storeRes.matched);
+      const link = await deps.repo.createCartLink(
+        comparison.comparisonId,
+        storeRes.storeId,
+        storeRes.rawCartUrl
+      );
+      storeRes.shortCartUrl = `${publicBase}/r/${link.code}`;
+    } else {
+      storeRes.rawCartUrl = '';
+      storeRes.shortCartUrl = '';
+    }
+  }
+
+  enrichMissingEstimates(comparison.stores, comparison.items);
+  sortStoreResults(comparison.stores, comparison.items);
+
+  const savings = computeSavings(comparison.stores);
+  comparison.cheapestStoreId = savings.cheapestStoreId;
+  comparison.savingsCents = savings.savingsCents;
+  comparison.comparedAgainstStoreName = savings.comparedAgainstStoreName;
+  comparison.savingsPercent = savings.savingsPercent;
+  comparison.savingsBasis = savings.savingsBasis;
+  comparison.commonItemsCount = savings.commonItemsCount;
+  comparison.splitRecommendation =
+    comparison.items.length >= 2
+      ? await computeBestTwoStoreSplit({
+          stores: comparison.stores,
+          items: comparison.items,
+          storeMap,
+          adapterFactory,
+          repo: deps.repo,
+          comparisonId: comparison.comparisonId,
+          publicBaseUrl: publicBase,
+        })
+      : null;
+
+  await deps.repo.updateComparison(comparison.comparisonId, comparison);
+  return comparison;
+}
+
+/** Atualiza a quantidade de um item (ou remove se <= 0) em todos os mercados sem refazer busca nem consumir cota. */
 export async function updateItemQuantityInComparison(
   input: UpdateQuantityInput,
   deps: CompareDependencies
 ): Promise<ComparisonResponse> {
+  if (input.quantity <= 0) {
+    return removeItemFromComparison(
+      { comparisonId: input.comparisonId, itemId: input.itemId },
+      deps
+    );
+  }
+
   const comparison = await deps.repo.getComparison(input.comparisonId);
   if (!comparison) {
     throw new Error('Comparação não encontrada.');

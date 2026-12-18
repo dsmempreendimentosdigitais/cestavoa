@@ -1482,10 +1482,11 @@ test('Mercado Pago: checkout processa cartão aprovado, traduz recusa, valida we
   assert.equal(dash.payments.totalRevenueCents, 1280);
 });
 
-test('GET /v1/catalog/showcase retorna produtos por categoria com fotos reais e cacheia por região do CEP', async () => {
+test('GET /v1/catalog/showcase salva catálogo deduplicado por categoria, normaliza 1kg, bloqueia foto errada e cacheia', async () => {
   let searchCalls = 0;
+  const repo = new InMemoryRepository();
   const app = createApp({
-    repo: new InMemoryRepository(),
+    repo,
     cache: new InMemoryCache(),
     adapterFactory: (store) => ({
       async getRegionId() {
@@ -1493,6 +1494,43 @@ test('GET /v1/catalog/showcase retorna produtos por categoria com fotos reais e 
       },
       async search(query) {
         searchCalls += 1;
+        const q = query.toLowerCase();
+        if (q.includes('ovos')) {
+          // Simula loja devolvendo biscoito errado -> match estrito deve rejeitar!
+          return [
+            {
+              skuId: `${store.id}-biscoito`,
+              productId: 'p-bisc',
+              sellerId: '1',
+              name: 'Biscoito Cream Cracker c/ 12',
+              brand: 'Marilan',
+              unitPriceCents: 499,
+              effectivePriceCents: 499,
+              measurementUnit: 'un',
+              unitMultiplier: 1,
+              imageUrl: 'https://loja.vteximg.com.br/biscoito-errado.jpg',
+              available: true,
+            },
+          ];
+        }
+        if (q.includes('banana')) {
+          // Simula Banana pesável 150g (R$ 0,90 unidade / R$ 5,99 kg) -> vitrine 1kg deve exibir R$ 5,99
+          return [
+            {
+              skuId: `${store.id}-banana`,
+              productId: 'p-ban',
+              sellerId: '1',
+              name: 'Banana Prata Kg',
+              brand: 'Horti',
+              unitPriceCents: store.id === 'atacadao' ? 599 : 699,
+              effectivePriceCents: 90,
+              measurementUnit: 'kg',
+              unitMultiplier: 0.15,
+              imageUrl: 'https://atacadaobr.vteximg.com.br/arquivos/ids/999/banana.jpg',
+              available: true,
+            },
+          ];
+        }
         return [
           {
             skuId: `${store.id}-${query.slice(0, 6)}`,
@@ -1515,21 +1553,130 @@ test('GET /v1/catalog/showcase retorna produtos por categoria com fotos reais e 
     }),
   });
 
-  const res1 = await app.request('/v1/catalog/showcase?cep=30130010');
+  const res1 = await app.request('/v1/catalog/showcase?cep=30130010&category=Hortifr%C3%BAti');
   assert.equal(res1.status, 200);
   const body1 = (await res1.json()) as any;
-  assert.ok(body1.items.length >= 30);
-  const leite = body1.items.find((i: any) => i.id === 'leite-integral');
-  assert.ok(leite);
-  assert.equal(leite.imageUrl, 'https://atacadaobr.vteximg.com.br/arquivos/ids/12345/leite.jpg');
-  assert.equal(leite.minPriceCents, 459);
-  assert.equal(leite.maxPriceCents, 549);
+  assert.ok(body1.items.length >= 140);
+  const banana = body1.items.find((i: any) => i.id === 'banana-prata');
+  assert.ok(banana);
+  assert.equal(banana.imageUrl, 'https://atacadaobr.vteximg.com.br/arquivos/ids/999/banana.jpg');
+  assert.equal(banana.minPriceCents, 599);
+  assert.equal(banana.maxPriceCents, 699);
+
+  // Salvo no banco para reutilizar
+  const saved = await repo.listCatalogProducts('Hortifrúti');
+  assert.ok(saved.length >= 20);
 
   const callsAfterFirst = searchCalls;
   assert.ok(callsAfterFirst > 0);
 
-  // Segunda chamada para o mesmo prefixo de CEP usa cache
-  const res2 = await app.request('/v1/catalog/showcase?cep=30130999');
+  // Segunda chamada para o mesmo prefixo de CEP e categoria usa cache
+  const res2 = await app.request('/v1/catalog/showcase?cep=30130999&category=Hortifr%C3%BAti');
   assert.equal(res2.status, 200);
   assert.equal(searchCalls, callsAfterFirst);
+
+  // Laticínios não aceita biscoito errado como foto/preço de ovos
+  const res3 = await app.request(
+    '/v1/catalog/showcase?cep=30130010&category=Latic%C3%ADnios%20%26%20Frios'
+  );
+  assert.equal(res3.status, 200);
+  const body3 = (await res3.json()) as any;
+  const ovos = body3.items.find((i: any) => i.id === 'ovos-brancos');
+  assert.equal(ovos.imageUrl, null);
+  assert.equal(ovos.minPriceCents, null);
+});
+
+test('POST /v1/match/remove-item e quantity=0 excluem item do carrinho e recalculam totais sem gastar cota', async () => {
+  const baseFactory = createMockAdapterFactory();
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    adapterFactory: (store) => {
+      const base = baseFactory(store);
+      return {
+        ...base,
+        async search(query) {
+          if (query.toLowerCase().includes('cafe')) {
+            return [
+              {
+                skuId: `${store.id}-cafe-pilao`,
+                productId: 'p-cafe',
+                sellerId: '1',
+                name: 'Café Pilão Tradicional 500g',
+                brand: 'Pilão',
+                unitPriceCents: 1890,
+                effectivePriceCents: 1890,
+                measurementUnit: 'un',
+                unitMultiplier: 1,
+                imageUrl: '',
+                available: true,
+              },
+            ];
+          }
+          return base.search(query);
+        },
+      };
+    },
+    delayMs: 0,
+  });
+
+  const clientHeaders = {
+    'Content-Type': 'application/json',
+    'x-cestavoa-client': 'remove-item-user',
+  };
+
+  const matchRes = await app.request('/v1/match', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({
+      cep: '30130-010',
+      rawText: '2 caixas de leite integral\n1 cafe 500g',
+    }),
+  });
+  assert.equal(matchRes.status, 200);
+  const initial = (await matchRes.json()) as any;
+  assert.equal(initial.items.length, 2);
+
+  // Remove o 1º item via POST /v1/match/remove-item
+  const leiteId = initial.items[0].id;
+  const remRes = await app.request('/v1/match/remove-item', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({
+      comparisonId: initial.comparisonId,
+      itemId: leiteId,
+    }),
+  });
+  assert.equal(remRes.status, 200);
+  const afterRemove = (await remRes.json()) as any;
+  assert.equal(afterRemove.items.length, 1);
+  const atAfter = afterRemove.stores.find((s: any) => s.storeId === 'atacadao');
+  assert.equal(atAfter.matchedCount, 1);
+  assert.equal(atAfter.totalItems, 1);
+  assert.ok(!atAfter.rawCartUrl.includes('leite'));
+
+  // Zerar o item restante via update-quantity (quantity: 0) exclui também
+  const cafeId = afterRemove.items[0].id;
+  const zeroRes = await app.request('/v1/match/update-quantity', {
+    method: 'POST',
+    headers: clientHeaders,
+    body: JSON.stringify({
+      comparisonId: initial.comparisonId,
+      itemId: cafeId,
+      quantity: 0,
+    }),
+  });
+  assert.equal(zeroRes.status, 200);
+  const afterZero = (await zeroRes.json()) as any;
+  assert.equal(afterZero.items.length, 0);
+  const atEmpty = afterZero.stores.find((s: any) => s.storeId === 'atacadao');
+  assert.equal(atEmpty.totalCents, 0);
+  assert.equal(atEmpty.matchedCount, 0);
+  assert.equal(atEmpty.rawCartUrl, '');
+
+  // Cota mensal continuou 1
+  const statusBody = (await (
+    await app.request('/v1/account/status', { headers: clientHeaders })
+  ).json()) as any;
+  assert.equal(statusBody.status.comparisonsUsedThisMonth, 1);
 });
