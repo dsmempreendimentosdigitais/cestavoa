@@ -1,6 +1,6 @@
 import { VtexAdapter, type StoreAdapter } from '@cestavoa/adapters';
 import { pickBest } from '@cestavoa/matching';
-import type { ProductCandidate, StoreConfig } from '@cestavoa/shared';
+import type { ProductCandidate, RequestedSize, StoreConfig } from '@cestavoa/shared';
 import type { CacheStore } from '../lib/cache.js';
 import type { CatalogProductRecord, Repository } from '../lib/repository.js';
 
@@ -52,7 +52,7 @@ export const SHOWCASE_SEEDS: ShowcaseItemSeed[] = [
   // ================= HORTIFRÚTI (26 itens) =================
   { id: 'banana-caturra', name: 'Banana Caturra (Nanica)', unit: '1kg', category: 'Hortifrúti', listLine: '1kg banana caturra', searchQuery: 'banana caturra nanica' },
   { id: 'banana-prata', name: 'Banana Prata', unit: '1kg', category: 'Hortifrúti', listLine: '1kg banana prata', searchQuery: 'banana prata' },
-  { id: 'maca-gala', name: 'Maçã Gala / Fuji', unit: '1kg', category: 'Hortifrúti', listLine: '1kg maca', searchQuery: 'maca gala' },
+  { id: 'maca-gala', name: 'Maçã Gala / Fuji', unit: '1kg', category: 'Hortifrúti', listLine: '1kg maçã', searchQuery: 'maçã gala' },
   { id: 'laranja-pera', name: 'Laranja Pera', unit: '1kg', category: 'Hortifrúti', listLine: '1kg laranja pera', searchQuery: 'laranja pera' },
   { id: 'limao-taiti', name: 'Limão Taiti', unit: '1kg', category: 'Hortifrúti', listLine: '1kg limao taiti', searchQuery: 'limao taiti' },
   { id: 'mamao-formosa', name: 'Mamão Formosa / Papaia', unit: 'Unidade / Kg', category: 'Hortifrúti', listLine: '1 mamao', searchQuery: 'mamao papaia formosa' },
@@ -237,6 +237,18 @@ async function runPool<T>(tasks: Array<() => Promise<T>>, concurrency: number): 
   return results;
 }
 
+function parseSeedRequestedSize(unit: string): RequestedSize | undefined {
+  const m = unit.match(/(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)\b/i);
+  if (!m) return undefined;
+  const val = parseFloat(m[1].replace(',', '.'));
+  const u = m[2].toLowerCase();
+  if (!(val > 0)) return undefined;
+  if (u === 'kg') return { value: Math.round(val * 1000), unit: 'g', label: `${val}kg` };
+  if (u === 'g') return { value: Math.round(val), unit: 'g', label: `${val}g` };
+  if (u === 'l') return { value: Math.round(val * 1000), unit: 'ml', label: `${val}l` };
+  return { value: Math.round(val), unit: 'ml', label: `${val}ml` };
+}
+
 function resolveDisplayPriceCents(seed: ShowcaseItemSeed, c: ProductCandidate): number {
   const wantsKg = seed.unit.toLowerCase().includes('1kg');
   if (
@@ -347,11 +359,12 @@ export async function syncShowcaseCatalog(params: {
         fallbackImages: string[];
       }> = [];
 
+      const requestedSize = parseSeedRequestedSize(seed.unit);
       await Promise.all(
         storeEntries.map(async ({ store, adapter, regionId }) => {
           try {
             const candidates = await adapter.search(seed.searchQuery, regionId, 16);
-            const decision = pickBest(seed.searchQuery, candidates);
+            const decision = pickBest(seed.searchQuery, candidates, undefined, requestedSize);
             // Match estrito: não aceita item aleatório se o algoritmo rejeitou tudo (evita foto errada)
             const chosen = decision.selected;
             if (chosen && chosen.effectivePriceCents > 0) {
@@ -372,7 +385,7 @@ export async function syncShowcaseCatalog(params: {
       );
 
       if (matches.length === 0) {
-        const prev = existingMap.get(seed.id);
+        const prev = !params.force ? existingMap.get(seed.id) : undefined;
         if (prev) return { ...prev, syncedAt: nowIso };
         return {
           id: seed.id,

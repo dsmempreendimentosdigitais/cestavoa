@@ -377,7 +377,7 @@ export async function compareShoppingList(
           mergedPrefs[item.id];
 
         const searchWithCache = async (q: string): Promise<ProductCandidate[]> => {
-          const searchCacheKey = `s:v3:${store.id}:${regionId ?? cleanCep}:${normalizeText(q)}`;
+          const searchCacheKey = `s:v4:${store.id}:${regionId ?? cleanCep}:${normalizeText(q)}`;
           let found = !input.bypassCache
             ? await deps.cache.get<ProductCandidate[]>(searchCacheKey)
             : null;

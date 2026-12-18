@@ -57,6 +57,12 @@ function splitLines(raw: string): string[] {
   return lines;
 }
 
+function fixAmbiguousSearchWord(q: string): string {
+  return q
+    .replace(/\bmacas\b/gi, 'maçãs')
+    .replace(/\bmaca\b(?!\s+peruana)/gi, 'maçã');
+}
+
 /** Converte lista de compras em texto livre para itens estruturados sem apagar quantidades. */
 export function parseShoppingList(raw: string): ParsedListItem[] {
   return splitLines(raw)
@@ -76,7 +82,7 @@ export function parseShoppingList(raw: string): ParsedListItem[] {
           rawText: line,
           quantity: isWeight ? 1 : Math.max(1, Math.ceil(q)),
           unit,
-          searchQuery: isWeight ? `${product} ${q}${unit}` : product,
+          searchQuery: fixAmbiguousSearchWord(isWeight ? `${product} ${q}${unit}` : product),
           requestedSize,
         };
       }
@@ -91,7 +97,7 @@ export function parseShoppingList(raw: string): ParsedListItem[] {
           rawText: line,
           quantity: qty,
           unit: 'un',
-          searchQuery: product,
+          searchQuery: fixAmbiguousSearchWord(product),
           requestedSize: innerSize
             ? toRequestedSize(parseFloat(innerSize[2].replace(',', '.')), innerSize[3])
             : undefined,
@@ -128,7 +134,7 @@ export function parseShoppingList(raw: string): ParsedListItem[] {
               rawText: line,
               quantity: estimatedKg,
               unit: 'kg',
-              searchQuery: singularProduct,
+              searchQuery: fixAmbiguousSearchWord(singularProduct),
             };
           }
         }
@@ -139,7 +145,7 @@ export function parseShoppingList(raw: string): ParsedListItem[] {
           rawText: line,
           quantity: qty,
           unit: 'un',
-          searchQuery: product,
+          searchQuery: fixAmbiguousSearchWord(product),
           requestedSize: innerSize
             ? toRequestedSize(parseFloat(innerSize[2].replace(',', '.')), innerSize[3])
             : undefined,
@@ -155,7 +161,7 @@ export function parseShoppingList(raw: string): ParsedListItem[] {
           rawText: line,
           quantity: 1,
           unit,
-          searchQuery: line,
+          searchQuery: fixAmbiguousSearchWord(line),
           requestedSize: toRequestedSize(q, unit),
         };
       }
@@ -164,7 +170,7 @@ export function parseShoppingList(raw: string): ParsedListItem[] {
         id: randomUUID(),
         rawText: line,
         quantity: 1,
-        searchQuery: line,
+        searchQuery: fixAmbiguousSearchWord(line),
       };
     });
 }
@@ -186,6 +192,16 @@ const SYNONYM_RULES: Array<[string, string[]]> = [
   ['castanha do para', ['castanha para', 'castanha do brasil']],
   ['couve manteiga', ['couve']],
   ['alface americana', ['alface']],
+  ['maca', ['maçã gala', 'maçã fuji']],
+  ['morango', ['morango bandeja', 'morango fresco']],
+  ['tomate', ['tomate italiano', 'tomate salada']],
+  ['batata inglesa', ['batata lavada', 'batata monalisa']],
+  ['cebola', ['cebola nacional', 'cebola branca']],
+  ['banana prata', ['banana prata kg', 'banana caturra']],
+  ['laranja pera', ['laranja pera kg', 'laranja']],
+  ['mamao', ['mamão papaia', 'mamão formosa']],
+  ['melao', ['melão amarelo']],
+  ['limao', ['limão taiti']],
 ];
 
 function normQuery(s: string): string {

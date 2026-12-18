@@ -114,3 +114,18 @@ test('itens digitados sem número (como "feijao", "feijao carioca", "feijao cari
     assert.equal(item.quantity, 1);
   }
 });
+
+test('desambigua "1kg maca" para "maçã 1kg" e gera sinônimos para morango e tomate', () => {
+  const [macaItem] = parseShoppingList('1kg maca');
+  assert.equal(macaItem.searchQuery, 'maçã 1kg');
+  assert.deepEqual(macaItem.requestedSize, { value: 1000, unit: 'g', label: '1kg' });
+
+  const macaFallbacks = getFallbackSearchQueries('maca 1kg');
+  assert.ok(macaFallbacks.includes('maçã gala'));
+
+  const morangoFallbacks = getFallbackSearchQueries('bandeja morango');
+  assert.ok(morangoFallbacks.includes('morango bandeja'));
+
+  const tomateFallbacks = getFallbackSearchQueries('tomate 1kg');
+  assert.ok(tomateFallbacks.includes('tomate italiano'));
+});

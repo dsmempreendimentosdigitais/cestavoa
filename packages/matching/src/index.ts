@@ -8,8 +8,39 @@ export function normalizeText(s: string): string {
 }
 
 const BULK_REGEX =
-  /\b(fardo|fdo|caixa com\s+\d+|cx c\/\s?\d+|atacado|display|kit|c\/\s?\d{2,}|pack|\d{1,2}x)\b/i;
+  /\b(fardo|fdo|caixa com\s+\d+|cx\.?\s*c\/\s?\d+|cx\.?\s*\d+\s*kg|caixa\s*\d+\s*kg|saco\s*(?:de\s*)?\d+\s*kg|saca\s*\d+|atacado|display|kit|c\/\s?\d{2,}|pack|\d{1,2}x)\b/i;
 const EGG_BULK_REGEX = /\b(fardo|fdo|caixa com\s+\d+|atacado|display)\b/i;
+
+const SIZE_OR_PACK_TOKEN_RE =
+  /^(?:\d+(?:[.,]\d+)?(?:kg|g|gr|ml|l)?|bandeja|pacote|pct|caixa|cx|pote|lata|garrafa|vidro|unidade|un|maco|cabeca|cacho|pedaco|rolo|sache|tipo)$/;
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesToken(nameNorm: string, token: string): boolean {
+  const sizeMatch = token.match(/^(\d+(?:[.,]\d+)?)(kg|g|gr|ml|l)$/);
+  if (sizeMatch) {
+    const num = escapeRegex(sizeMatch[1]);
+    const unit = escapeRegex(sizeMatch[2]);
+    return new RegExp(`(?:^|[^a-z0-9])${num}\\s*${unit}(?:$|[^a-z0-9])`).test(nameNorm);
+  }
+
+  let pattern = escapeRegex(token);
+  if (/^[a-z]+$/.test(token)) {
+    if (token.length >= 5 && /[oa]s?$/.test(token)) {
+      const stem = escapeRegex(token.replace(/[oa]s?$/, ''));
+      pattern = `${stem}[oa]s?`;
+    } else if (token.length >= 4 && token.endsWith('s')) {
+      const stem = escapeRegex(token.slice(0, -1));
+      pattern = `${stem}s?`;
+    } else if (token.length >= 3) {
+      pattern = `${escapeRegex(token)}s?`;
+    }
+  }
+
+  return new RegExp(`(?:^|[^a-z0-9])${pattern}(?:$|[^a-z0-9])`).test(nameNorm);
+}
 
 const UNWANTED_MODIFIERS = [
   'condensado',
@@ -60,7 +91,7 @@ const EGG_DERIVATIVE_ALLOWED_IN_QUERY = [
 ];
 
 const FRESH_PRODUCE_REGEX =
-  /\b(bananas?|laranjas?|morangos?|abacates?|mamao|mamoes|melancias?|melao|meloes|abacaxis?|macas?|uvas?|limao|limoes|couves?|espinafres?|alfaces?|hortelas?|tomates?|cenouras?|cebolas?|alhos?|gengibres?|batatas?|brocolis|mangas?|peras?|kiwis?)\b/;
+  /\b(bananas?|laranjas?|morangos?|abacates?|mamao|mamoes|melancias?|melao|meloes|abacaxis?|macas?|uvas?|limao|limoes|couves?|espinafres?|alfaces?|hortelas?|tomates?|cenouras?|cebolas?|alhos?|gengibres?|batatas?|brocolis|mangas?|peras?|kiwis?|abobrinhas?|chuchus?|pimentao|pimentoes|maracujas?|goiabas?|ameixas?|pessegos?|caquis?|tangerinas?|mexericas?|ponkans?|beterrabas?|pepinos?|berinjelas?|quiabos?|vagens?|repolhos?|ruculas?|agriaos?|agrioes|salsinhas?|cebolinhas?|coentros?|mandiocas?|inhames?|aboboras?|moranga)\b/;
 
 const PROCESSED_INTENT_IN_QUERY = [
   'suco',
@@ -90,6 +121,9 @@ const PROCESSED_INTENT_IN_QUERY = [
   'tempero',
   'pasta',
   'frito',
+  'frita',
+  'congelada',
+  'pre-frita',
   'triturado',
   'passa',
   'chips',
@@ -98,6 +132,53 @@ const PROCESSED_INTENT_IN_QUERY = [
   'hidratante',
   'aromatizante',
   'odorizador',
+  'palha',
+  'macarrao',
+  'lamen',
+  'miojo',
+  'massa',
+  'leite',
+  'shake',
+  'creme',
+  'mousse',
+  'pudim',
+  'sopa',
+  'caldo',
+  'ketchup',
+  'catchup',
+  'passata',
+  'pelado',
+  'seco',
+  'conserva',
+  'lata',
+  'vidro',
+  'sache',
+  'compota',
+  'calda',
+  'licor',
+  'vinho',
+  'cerveja',
+  'agua',
+  'refrigerante',
+  'torta',
+  'pao',
+  'salgadinho',
+  'pipoca',
+  'ninho',
+  'achocolatado',
+  'bebida',
+  'lactea',
+  'fermentado',
+  'sabor',
+  'ralado',
+  'farinha',
+  'fuba',
+  'flocao',
+  'oleo',
+  'azeite',
+  'manteiga',
+  'margarina',
+  'goiabada',
 ];
 
 const NON_PRODUCE_BLOCKLIST = [
@@ -135,6 +216,54 @@ const NON_PRODUCE_BLOCKLIST = [
   'petit',
   'cereal',
   'papinha',
+  'ninho',
+  'cremosinho',
+  'shake',
+  'milkshake',
+  'milk',
+  'sabor',
+  'leite',
+  'lacte',
+  'fermentado',
+  'danone',
+  'danoninho',
+  'nesquik',
+  'toddy',
+  'toddynho',
+  'chamyto',
+  'yakult',
+  'activia',
+  'chandelle',
+  'pudim',
+  'flan',
+  'mousse',
+  'sobremesa',
+  'recheio',
+  'cobertura',
+  'calda',
+  'compota',
+  'chantilly',
+  'achocolatado',
+  'vitamina',
+  'composto',
+  'smoothie',
+  'macarrao',
+  'instantaneo',
+  'lamen',
+  'miojo',
+  'nissin',
+  'massa',
+  'espaguete',
+  'talharim',
+  'parafuso',
+  'penne',
+  'lasanha',
+  'nhoque',
+  'pizza',
+  'pastel',
+  'torta',
+  'sopa',
+  'creme',
   'detergente',
   'lava loucas',
   'lava-loucas',
@@ -161,6 +290,12 @@ const NON_PRODUCE_BLOCKLIST = [
   'azeite',
   'molho',
   'extrato',
+  'passata',
+  'pelado',
+  'tomate seco',
+  'sache',
+  'bisnaga',
+  'em conserva',
   'catchup',
   'ketchup',
   'maionese',
@@ -176,9 +311,70 @@ const NON_PRODUCE_BLOCKLIST = [
   'uva passa',
   'passas',
   'chips',
+  'palha',
+  'pre-frita',
+  'pre frita',
+  'mccain',
+  'bem brasil',
+  'frita',
+  'palito',
+  'salgadinho',
+  'elma chips',
+  'doritos',
+  'cheetos',
+  'ruffles',
+  'lays',
+  'pringles',
+  'pipoca',
+  'amendoim',
+  'panetone',
+  'brioche',
+  'muffin',
+  'cupcake',
+  'rocambole',
+  'marshmallow',
+  'fini',
+  'haribo',
+  'pastilha',
+  'bomboniere',
+  'bombom',
+  'trufa',
+  'whey',
+  'proteina',
+  'suplemento',
+  'capsula',
+  'comprimido',
+  'peruana',
+  'farinha',
+  'em po',
+  'vinho',
+  'cerveja',
+  'chopp',
+  'licor',
+  'vodka',
+  'gin',
+  'espumante',
+  'sidra',
+  'aguardente',
+  'cachaca',
+  'caipirinha',
+  'coquetel',
+  'drink',
+  'cafe',
+  'cappuccino',
+  'infusao',
+  'mate',
+  'kombucha',
+  'h2oh',
+  'aquarius',
+  'schweppes',
+  'fanta',
+  'sprite',
+  'guarana',
 ];
 
-const NON_PRODUCE_WORD_REGEX = /\b(cha|bala|doce|bolo|barra|pet)\b/;
+const NON_PRODUCE_WORD_REGEX =
+  /\b(cha|chas|bala|balas|doce|doces|bolo|bolos|barra|barras|pet|po|pao|lata|vidro|suco|shake|mix|kit|seco|secos)\b/;
 
 const BEEF_CUTS = [
   'patinho',
@@ -207,6 +403,12 @@ const NON_BEEF_BLOCKLIST = [
   'kibe',
   'empanado',
   'lasanha',
+  'biscoito',
+  'salgadinho',
+  'sopa',
+  'lamen',
+  'miojo',
+  'sabor',
   'racao',
   'caes',
   'gatos',
@@ -228,10 +430,93 @@ const NON_CHICKEN_BLOCKLIST = [
   'tempero',
   'macarrao',
   'miojo',
+  'lamen',
+  'biscoito',
+  'salgadinho',
+  'sopa',
+  'sabor',
   'racao',
   'caes',
   'gatos',
   'sache',
+];
+
+const NON_FLUID_MILK_BLOCKLIST = [
+  'condensado',
+  'em po',
+  'creme de leite',
+  'doce de leite',
+  'leite de coco',
+  'chocolate',
+  'biscoito',
+  'bolacha',
+  'pao',
+  'bolo',
+  'achocolatado',
+  'nesquik',
+  'toddy',
+  'toddynho',
+  'shake',
+  'cremosinho',
+  'fermentado',
+  'iogurte',
+  'sabor',
+  'aveia',
+  'amendoa',
+  'castanha',
+];
+
+const NON_COFFEE_BLOCKLIST = [
+  'filtro',
+  'coador',
+  'cafeteira',
+  'garrafa termica',
+  'xicara',
+  'caneca',
+  'bala',
+  'biscoito',
+  'bolacha',
+  'chocolate',
+  'licor',
+  'capsula',
+  'cappuccino',
+];
+
+const NON_FISH_BLOCKLIST = [
+  'racao',
+  'gato',
+  'gatos',
+  'cao',
+  'caes',
+  'pet',
+  'whiskas',
+  'friskies',
+  'molho para',
+  'tempero',
+  'caldo',
+  'salgadinho',
+];
+
+const NON_GRAIN_DERIVATIVES = [
+  'biscoito',
+  'bebida',
+  'farinha',
+  'vinagre',
+  'doce',
+  'tempero',
+  'caldo',
+  'sopa',
+];
+
+const NON_BUTTER_BLOCKLIST = [
+  'biscoito',
+  'bolacha',
+  'pipoca',
+  'amendoim',
+  'cacau',
+  'karite',
+  'hidratante',
+  'sabonete',
 ];
 
 const NON_CHEESE_BLOCKLIST = [
@@ -297,10 +582,34 @@ export function pickBest(
 
   const qn = normalizeText(query);
   const tokens = qn.split(/\s+/).filter((x) => x.length > 2);
+  const productTokens = tokens.filter((t) => !SIZE_OR_PACK_TOKEN_RE.test(t));
+  const scoringTokens = productTokens.length > 0 ? productTokens : tokens;
+
   const isEggQuery = /\bovos?\b/.test(qn);
   const isFreshProduceQuery =
     FRESH_PRODUCE_REGEX.test(qn) &&
     !PROCESSED_INTENT_IN_QUERY.some((w) => new RegExp(`\\b${w}\\b`).test(qn));
+  const allowsLargeProduceWeight =
+    /\b(melancia|abobora|moranga)\b/.test(qn) ||
+    Boolean(requestedSize && requestedSize.unit === 'g' && requestedSize.value >= 5000);
+  const isFluidMilkQuery =
+    /\bleite\b/.test(qn) &&
+    !/\b(condensado|em po|po|creme|doce|coco|vegetal|aveia|amendoa|soja|chocolate|biscoito|pao|sabor|fermentado|bebida lactea|achocolatado|shake)\b/.test(
+      qn
+    );
+  const isCoffeeQuery =
+    /\bcafe\b/.test(qn) &&
+    !/\b(filtro|coador|cafeteira|capsula|cappuccino|bala|biscoito|chocolate|licor)\b/.test(qn);
+  const isFishQuery = /\b(tilapia|salmao|merluza|bacalhau|sardinha|atum)\b/.test(qn);
+  const isRiceQuery =
+    /\barroz\b/.test(qn) &&
+    !/\b(biscoito|bebida|farinha|vinagre|doce|tempero|caldo|sopa|leite)\b/.test(qn);
+  const isBeanQuery =
+    /\bfeijao\b/.test(qn) &&
+    !/\b(biscoito|bebida|farinha|vinagre|doce|tempero|caldo|sopa)\b/.test(qn);
+  const isButterQuery =
+    /\bmanteiga\b/.test(qn) &&
+    !/\b(couve|biscoito|pipoca|amendoim|cacau|karite|margarina)\b/.test(qn);
   const requestedBeefCut = BEEF_CUTS.find((cut) => qn.includes(cut));
   const isBeefQuery = Boolean(requestedBeefCut) && !/\b(suin|porco|frango|ave)\b/.test(qn);
   const isChickenQuery = /\bfrango\b/.test(qn);
@@ -316,8 +625,13 @@ export function pickBest(
   const scored = candidates
     .map((c) => {
       const nameNorm = normalizeText(c.name);
-      const tokenHits = tokens.filter((t) => nameNorm.includes(t)).length;
-      let score = (tokenHits / (tokens.length || 1)) * 60;
+      const tokenHits = scoringTokens.filter((t) => matchesToken(nameNorm, t)).length;
+      let score = (tokenHits / (scoringTokens.length || 1)) * 60;
+
+      // Exige ao menos 1 token real do produto (impede match apenas por medida "1kg")
+      if (productTokens.length > 0 && tokenHits === 0) {
+        score -= 100;
+      }
 
       if (normalizedPreferred && normalizeText(c.brand) === normalizedPreferred) {
         score += 30;
@@ -326,6 +640,21 @@ export function pickBest(
       const bulkMatcher = isEggQuery ? EGG_BULK_REGEX : BULK_REGEX;
       if (!wantsBulk && bulkMatcher.test(nameNorm)) {
         score -= 40;
+      }
+
+      // Proteção contra pacotes de atacado (ex.: saco 10kg/25kg quando o usuário pediu 1kg)
+      if (
+        !wantsBulk &&
+        requestedSize &&
+        c.packSizeGramsOrMl &&
+        requestedSize.unit === c.packSizeGramsOrMl.unit &&
+        c.packSizeGramsOrMl.value > 0
+      ) {
+        if (c.packSizeGramsOrMl.value >= requestedSize.value * 4) {
+          score -= 70;
+        } else if (c.packSizeGramsOrMl.value >= requestedSize.value * 2.5) {
+          score -= 30;
+        }
       }
 
       for (const modifier of UNWANTED_MODIFIERS) {
@@ -344,13 +673,26 @@ export function pickBest(
         score -= 100;
       }
 
-      // Guardrail 2: Hortifrúti in natura (rejeita sucos, refrescos, doces, limpeza, etc.)
-      if (
-        isFreshProduceQuery &&
-        (NON_PRODUCE_BLOCKLIST.some((w) => nameNorm.includes(w) && !qn.includes(w)) ||
-          NON_PRODUCE_WORD_REGEX.test(nameNorm))
-      ) {
-        score -= 100;
+      // Guardrail 2: Hortifrúti in natura (rejeita sucos, lácteos/shakes, massas, doces, líquidos, sacos >5kg)
+      if (isFreshProduceQuery) {
+        const isLiquidCandidate =
+          c.packSizeGramsOrMl?.unit === 'ml' ||
+          /\b\d+(?:[.,]\d+)?\s*(?:ml|l|litro|litros)\b/i.test(nameNorm);
+        if (
+          isLiquidCandidate ||
+          NON_PRODUCE_BLOCKLIST.some((w) => nameNorm.includes(w) && !qn.includes(w)) ||
+          NON_PRODUCE_WORD_REGEX.test(nameNorm)
+        ) {
+          score -= 100;
+        }
+        if (
+          !wantsBulk &&
+          !allowsLargeProduceWeight &&
+          c.packSizeGramsOrMl?.unit === 'g' &&
+          c.packSizeGramsOrMl.value >= 5000
+        ) {
+          score -= 70;
+        }
       }
 
       // Guardrail 3: Cortes bovinos (ex.: patinho não aceita carne suína/linguiça/etc.)
@@ -389,7 +731,50 @@ export function pickBest(
         score -= 100;
       }
 
-      if (requestedSize && nameNorm.includes(normalizeText(requestedSize.label))) {
+      // Guardrail 7: Leite líquido (bloqueia condensado, em pó, cremosinho, achocolatado, biscoito)
+      if (
+        isFluidMilkQuery &&
+        (NON_FLUID_MILK_BLOCKLIST.some((w) => nameNorm.includes(w) && !qn.includes(w)) ||
+          /\bpo\b/.test(nameNorm))
+      ) {
+        score -= 100;
+      }
+
+      // Guardrail 8: Café (bloqueia filtros, xícaras, balas, biscoitos, cápsulas sem pedido)
+      if (
+        isCoffeeQuery &&
+        NON_COFFEE_BLOCKLIST.some((w) => nameNorm.includes(w) && !qn.includes(w))
+      ) {
+        score -= 100;
+      }
+
+      // Guardrail 9: Peixes (bloqueia ração pet, temperos, salgadinhos)
+      if (
+        isFishQuery &&
+        NON_FISH_BLOCKLIST.some((w) => nameNorm.includes(w) && !qn.includes(w))
+      ) {
+        score -= 100;
+      }
+
+      // Guardrail 10: Arroz e Feijão (bloqueia derivados não solicitados)
+      if (
+        (isRiceQuery || isBeanQuery) &&
+        NON_GRAIN_DERIVATIVES.some((w) => nameNorm.includes(w) && !qn.includes(w))
+      ) {
+        score -= 100;
+      }
+
+      // Guardrail 11: Manteiga (bloqueia biscoitos, cosméticos e penaliza margarina)
+      if (isButterQuery) {
+        if (NON_BUTTER_BLOCKLIST.some((w) => nameNorm.includes(w) && !qn.includes(w))) {
+          score -= 100;
+        }
+        if (nameNorm.includes('margarina')) {
+          score -= 60;
+        }
+      }
+
+      if (requestedSize && matchesToken(nameNorm, normalizeText(requestedSize.label))) {
         score += 10;
       }
 
@@ -428,7 +813,7 @@ export function pickBest(
   const suggestions = selected
     ? []
     : scored
-        .filter((x) => x.score > -50)
+        .filter((x) => x.score > 0)
         .map((x) => x.candidate)
         .filter((c) => {
           if (seenSugIds.has(c.skuId)) return false;

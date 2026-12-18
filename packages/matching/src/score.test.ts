@@ -259,3 +259,159 @@ test('inclui até 14 alternativas e permite marcas tradicionais como 3 Coraçõe
   assert.ok(decision.alternatives.some((a) => a.skuId === 'c-3c-extra'));
   assert.ok(!decision.alternatives.some((a) => a.skuId === 'c-3c-terceiro'));
 });
+
+test('regressão consistência: rejeita Macarrão em maçã, Ninho Cremosinho em morango, Nissin em tomate e saco 25kg em batata 1kg', () => {
+  const macaOnlyPasta = pickBest(
+    'maca 1kg',
+    [
+      candidate({
+        skuId: 'vilma-macarrao',
+        name: 'Macarrão Vilma Semolão Espaguete 1kg',
+        brand: 'Vilma',
+        unitPriceCents: 799,
+        effectivePriceCents: 799,
+      }),
+    ],
+    undefined,
+    { value: 1000, unit: 'g', label: '1kg' }
+  );
+  assert.equal(macaOnlyPasta.selected, null);
+  assert.equal(macaOnlyPasta.suggestions.length, 0);
+
+  const macaWithFruit = pickBest(
+    'maçã 1kg',
+    [
+      candidate({
+        skuId: 'vilma-macarrao',
+        name: 'Macarrão Vilma Semolão Espaguete 1kg',
+        brand: 'Vilma',
+        unitPriceCents: 799,
+        effectivePriceCents: 799,
+      }),
+      candidate({
+        skuId: 'maca-gala',
+        name: 'Maçã Gala 1kg',
+        brand: 'Hortifruti',
+        unitPriceCents: 999,
+        effectivePriceCents: 999,
+      }),
+    ],
+    undefined,
+    { value: 1000, unit: 'g', label: '1kg' }
+  );
+  assert.equal(macaWithFruit.selected?.skuId, 'maca-gala');
+  assert.equal(macaWithFruit.alternatives.length, 0);
+
+  const morangoDecision = pickBest('bandeja morango', [
+    candidate({
+      skuId: 'ninho-cremosinho',
+      name: 'NINHO Cremosinho Sabor Shake de Morango e Banana 180ml',
+      brand: 'Ninho',
+      unitPriceCents: 199,
+      effectivePriceCents: 199,
+      packSizeGramsOrMl: { value: 180, unit: 'ml' },
+    }),
+    candidate({
+      skuId: 'morango-250',
+      name: 'Morango Bandeja 250g',
+      brand: 'Hortifruti',
+      unitPriceCents: 799,
+      effectivePriceCents: 799,
+    }),
+  ]);
+  assert.equal(morangoDecision.selected?.skuId, 'morango-250');
+  assert.equal(morangoDecision.alternatives.length, 0);
+
+  const morangoOnlyNinho = pickBest('morango', [
+    candidate({
+      skuId: 'ninho-cremosinho',
+      name: 'NINHO Cremosinho Sabor Shake de Morango e Banana 180ml',
+      brand: 'Ninho',
+      unitPriceCents: 199,
+      effectivePriceCents: 199,
+      packSizeGramsOrMl: { value: 180, unit: 'ml' },
+    }),
+  ]);
+  assert.equal(morangoOnlyNinho.selected, null);
+  assert.equal(morangoOnlyNinho.suggestions.length, 0);
+
+  const tomateDecision = pickBest(
+    'tomate 1kg',
+    [
+      candidate({
+        skuId: 'nissin-tomate',
+        name: 'Macarrão Instantaneo Nissin Lámen Turma da Mônica Tomate 75g',
+        brand: 'Nissin',
+        unitPriceCents: 299,
+        effectivePriceCents: 299,
+      }),
+      candidate({
+        skuId: 'tomate-italiano',
+        name: 'Tomate Italiano 1kg',
+        brand: 'Hortifruti',
+        unitPriceCents: 899,
+        effectivePriceCents: 899,
+      }),
+    ],
+    undefined,
+    { value: 1000, unit: 'g', label: '1kg' }
+  );
+  assert.equal(tomateDecision.selected?.skuId, 'tomate-italiano');
+  assert.equal(tomateDecision.alternatives.length, 0);
+
+  const tomateOnlyNissin = pickBest('tomate 1kg', [
+    candidate({
+      skuId: 'nissin-tomate',
+      name: 'Macarrão Instantaneo Nissin Lámen Turma da Mônica Tomate 75g',
+      brand: 'Nissin',
+      unitPriceCents: 299,
+      effectivePriceCents: 299,
+    }),
+  ]);
+  assert.equal(tomateOnlyNissin.selected, null);
+  assert.equal(tomateOnlyNissin.suggestions.length, 0);
+
+  const batataDecision = pickBest(
+    'batata inglesa 1kg',
+    [
+      candidate({
+        skuId: 'batata-saco-25',
+        name: 'Batata Lavada Saco 25kg',
+        brand: 'Atacadão',
+        unitPriceCents: 18900,
+        effectivePriceCents: 18900,
+        packSizeGramsOrMl: { value: 25000, unit: 'g' },
+      }),
+      candidate({
+        skuId: 'batata-1kg',
+        name: 'Batata Inglesa 1kg',
+        brand: 'Hortifruti',
+        unitPriceCents: 899,
+        effectivePriceCents: 899,
+        packSizeGramsOrMl: { value: 1000, unit: 'g' },
+      }),
+    ],
+    undefined,
+    { value: 1000, unit: 'g', label: '1kg' }
+  );
+  assert.equal(batataDecision.selected?.skuId, 'batata-1kg');
+
+  const milkBlocked = pickBest('leite integral', [
+    candidate({ skuId: 'm1', name: 'Leite Condensado Integral 395g', brand: 'Italac' }),
+    candidate({ skuId: 'm2', name: 'Creme de Leite UHT 200g', brand: 'Piracanjuba' }),
+    candidate({ skuId: 'm3', name: 'NINHO Cremosinho Shake 180ml', brand: 'Ninho' }),
+  ]);
+  assert.equal(milkBlocked.selected, null);
+  assert.equal(milkBlocked.suggestions.length, 0);
+
+  const batataPalhaDecision = pickBest('batata palha', [
+    candidate({
+      skuId: 'batata-palha',
+      name: 'Batata Palha Tradicional Yoki 105g',
+      brand: 'Yoki',
+      unitPriceCents: 799,
+      effectivePriceCents: 799,
+    }),
+  ]);
+  assert.equal(batataPalhaDecision.selected?.skuId, 'batata-palha');
+});

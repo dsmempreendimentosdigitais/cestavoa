@@ -40,7 +40,7 @@ export const WEEKLY_PRESETS: WeeklyPreset[] = [
     label: 'Sacolão da Semana',
     subtitle: 'Frutas, legumes e verduras frescas',
     badge: 'Hortifrúti',
-    text: '1kg banana prata\n1kg maca\n1kg laranja pera\n1 bandeja morango\n1kg tomate\n1kg cebola\n1kg batata inglesa\n1 alface americana\n1 maco couve manteiga\n1 cenoura',
+    text: '1kg banana prata\n1kg maçã\n1kg laranja pera\n1 bandeja morango\n1kg tomate\n1kg cebola\n1kg batata inglesa\n1 alface americana\n1 maco couve manteiga\n1 cenoura',
   },
   {
     id: 'cafe_manha',
@@ -61,7 +61,7 @@ export const WEEKLY_PRESETS: WeeklyPreset[] = [
     label: 'Itens para Lanches',
     subtitle: 'Lanches práticos de manhã e tarde',
     badge: 'Lanches',
-    text: '1 pacote wrap integral rap10\n1 pacote pao de forma integral\n1 pote creme de ricota light\n200g queijo mussarela fatiado\n200g peito de peru fatiado\n4 iogurte natural sem acucar\n1 aveia em flocos\n1kg maca\n100g castanha do para',
+    text: '1 pacote wrap integral rap10\n1 pacote pao de forma integral\n1 pote creme de ricota light\n200g queijo mussarela fatiado\n200g peito de peru fatiado\n4 iogurte natural sem acucar\n1 aveia em flocos\n1kg maçã\n100g castanha do para',
   },
   {
     id: 'semana',
@@ -120,7 +120,7 @@ export const FALLBACK_SHOWCASE_ITEMS: ShowcaseProduct[] = [
   // Hortifrúti (26)
   seed('banana-caturra', 'Banana Caturra (Nanica)', '1kg', 'Hortifrúti', '1kg banana caturra'),
   seed('banana-prata', 'Banana Prata', '1kg', 'Hortifrúti', '1kg banana prata'),
-  seed('maca-gala', 'Maçã Gala / Fuji', '1kg', 'Hortifrúti', '1kg maca'),
+  seed('maca-gala', 'Maçã Gala / Fuji', '1kg', 'Hortifrúti', '1kg maçã'),
   seed('laranja-pera', 'Laranja Pera', '1kg', 'Hortifrúti', '1kg laranja pera'),
   seed('limao-taiti', 'Limão Taiti', '1kg', 'Hortifrúti', '1kg limao taiti'),
   seed('mamao-formosa', 'Mamão Formosa / Papaia', 'Unidade / Kg', 'Hortifrúti', '1 mamao'),
