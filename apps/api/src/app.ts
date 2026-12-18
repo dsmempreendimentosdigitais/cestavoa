@@ -150,6 +150,11 @@ const authVerifyCodeSchema = z.object({
 const visitSchema = z.object({
   path: z.string().max(120).optional(),
   referrer: z.string().max(300).optional(),
+  utmSource: z.string().trim().max(120).optional(),
+  utmMedium: z.string().trim().max(120).optional(),
+  utmCampaign: z.string().trim().max(120).optional(),
+  utmContent: z.string().trim().max(120).optional(),
+  utmTerm: z.string().trim().max(120).optional(),
 });
 
 const reviewCreateSchema = z.object({
@@ -541,6 +546,11 @@ export function createApp(deps: AppDependencies = {}) {
       path: data.path ?? '/',
       clientId: c.req.header('x-cestavoa-client') ?? null,
       referrer: data.referrer ?? null,
+      utmSource: data.utmSource ?? null,
+      utmMedium: data.utmMedium ?? null,
+      utmCampaign: data.utmCampaign ?? null,
+      utmContent: data.utmContent ?? null,
+      utmTerm: data.utmTerm ?? null,
     });
     return c.json({ ok: true });
   });

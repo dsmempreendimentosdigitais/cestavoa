@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { trackInitiateCheckout, trackLeadTrial } from '../lib/analytics';
 
 export type PlanTier = 'trial' | 'free' | 'pro';
 export type UpgradePlanChoice = 'pro_monthly' | 'pro_yearly' | 'pix_single';
@@ -237,6 +238,11 @@ export function UpgradeModal({
       const trialJustActivated = Boolean(data.trialJustActivated);
       const alreadyUsed = Boolean(data.alreadyUsed);
 
+      trackLeadTrial({
+        isNewTrial: trialJustActivated,
+        method: 'email_otp',
+      });
+
       onAuthenticated(data.status, cleanEmail, data.sessionToken, {
         trialJustActivated,
         alreadyUsed,
@@ -262,6 +268,15 @@ export function UpgradeModal({
   }
 
   async function handlePlanIntent(planChoice: UpgradePlanChoice) {
+    const planAmountsCents: Record<UpgradePlanChoice, number> = {
+      pro_monthly: 990,
+      pro_yearly: 7900,
+      pix_single: 290,
+    };
+    trackInitiateCheckout({
+      planChoice,
+      amountCents: planAmountsCents[planChoice],
+    });
     const cleanEmail = emailInput.trim().toLowerCase();
     setSubmitting(true);
     setErrorMsg(null);

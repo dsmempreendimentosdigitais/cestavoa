@@ -112,6 +112,30 @@ export interface PageVisitInput {
   path: string;
   clientId?: string | null;
   referrer?: string | null;
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  utmContent?: string | null;
+  utmTerm?: string | null;
+}
+
+export interface TrafficSourcesSummary {
+  bySource: Array<{ source: string; medium: string; visits: number }>;
+  byCampaign: Array<{
+    campaign: string;
+    source: string;
+    content: string | null;
+    visits: number;
+  }>;
+  recent: Array<{
+    path: string;
+    source: string;
+    medium: string | null;
+    campaign: string | null;
+    content: string | null;
+    referrer: string | null;
+    createdAt: string;
+  }>;
 }
 
 export interface SiteReviewRecord {
@@ -143,6 +167,7 @@ export interface AdminDashboardMetrics {
   generatedAt: string;
   diagnostics: { storage: 'supabase' | 'memory'; errors: string[] };
   visits: { today: number; last7Days: number; last30Days: number; total: number };
+  trafficSources: TrafficSourcesSummary;
   accounts: {
     total: number;
     verifiedEmails: number;
@@ -329,6 +354,118 @@ export interface Repository {
 
 function generateShortCode(): string {
   return randomBytes(4).toString('base64url').slice(0, 6);
+}
+
+function classifyVisitSource(row: {
+  referrer?: string | null;
+  utmSource?: string | null;
+  utmMedium?: string | null;
+}): { source: string; medium: string } {
+  const utmSrc = row.utmSource?.trim().toLowerCase();
+  if (utmSrc) {
+    return {
+      source: utmSrc,
+      medium: row.utmMedium?.trim().toLowerCase() || 'campanha',
+    };
+  }
+
+  const ref = row.referrer?.trim();
+  if (ref) {
+    try {
+      const host = new URL(ref).hostname.toLowerCase().replace(/^www\./, '');
+      if (host.includes('instagram.')) return { source: 'instagram', medium: 'organico' };
+      if (host.includes('facebook.') || host === 'fb.com') {
+        return { source: 'facebook', medium: 'organico' };
+      }
+      if (host.includes('tiktok.')) return { source: 'tiktok', medium: 'organico' };
+      if (host.includes('google.')) return { source: 'google', medium: 'organico' };
+      if (host.includes('youtube.') || host === 'youtu.be') {
+        return { source: 'youtube', medium: 'organico' };
+      }
+      if (host.includes('whatsapp') || host === 'wa.me') {
+        return { source: 'whatsapp', medium: 'referencia' };
+      }
+      if (host && !host.includes('cestavoa.') && !host.includes('localhost')) {
+        return { source: host, medium: 'referencia' };
+      }
+    } catch {
+      const lower = ref.toLowerCase();
+      if (lower.includes('instagram')) return { source: 'instagram', medium: 'organico' };
+      if (lower.includes('facebook')) return { source: 'facebook', medium: 'organico' };
+      if (lower.includes('tiktok')) return { source: 'tiktok', medium: 'organico' };
+      if (lower.includes('google')) return { source: 'google', medium: 'organico' };
+    }
+  }
+
+  return { source: 'direto', medium: 'direto' };
+}
+
+function buildTrafficSources(
+  rows: Array<{
+    path: string;
+    referrer?: string | null;
+    utmSource?: string | null;
+    utmMedium?: string | null;
+    utmCampaign?: string | null;
+    utmContent?: string | null;
+    createdAt: string;
+  }>
+): TrafficSourcesSummary {
+  const sourceMap = new Map<string, { source: string; medium: string; visits: number }>();
+  const campaignMap = new Map<
+    string,
+    { campaign: string; source: string; content: string | null; visits: number }
+  >();
+  const recent: TrafficSourcesSummary['recent'] = [];
+
+  const sorted = [...rows].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+
+  for (const r of sorted) {
+    const { source, medium } = classifyVisitSource(r);
+    const srcKey = `${source}::${medium}`;
+    const prevSrc = sourceMap.get(srcKey);
+    if (prevSrc) {
+      prevSrc.visits += 1;
+    } else {
+      sourceMap.set(srcKey, { source, medium, visits: 1 });
+    }
+
+    const campaign = r.utmCampaign?.trim() || null;
+    const content = r.utmContent?.trim() || null;
+    if (campaign) {
+      const campKey = `${campaign}::${source}::${content ?? ''}`;
+      const prevCamp = campaignMap.get(campKey);
+      if (prevCamp) {
+        prevCamp.visits += 1;
+      } else {
+        campaignMap.set(campKey, { campaign, source, content, visits: 1 });
+      }
+    }
+
+    if (recent.length < 20) {
+      recent.push({
+        path: r.path || '/',
+        source,
+        medium,
+        campaign,
+        content,
+        referrer: r.referrer ?? null,
+        createdAt: r.createdAt,
+      });
+    }
+  }
+
+  return {
+    bySource: Array.from(sourceMap.values())
+      .sort((a, b) => b.visits - a.visits)
+      .slice(0, 12),
+    byCampaign: Array.from(campaignMap.values())
+      .sort((a, b) => b.visits - a.visits)
+      .slice(0, 15),
+    recent,
+  };
 }
 
 /** Repositório em memória completo para desenvolvimento e testes sem infraestrutura externa. */
@@ -925,6 +1062,9 @@ export class InMemoryRepository implements Repository {
         last30Days: this.pageVisits.filter((v) => new Date(v.createdAt).getTime() >= d30Ms).length,
         total: this.pageVisits.length,
       },
+      trafficSources: buildTrafficSources(
+        this.pageVisits.filter((v) => new Date(v.createdAt).getTime() >= d30Ms)
+      ),
       accounts: {
         total: accountsArr.length,
         verifiedEmails: accountsArr.filter((a) => Boolean(a.emailVerifiedAt)).length,
@@ -1592,9 +1732,21 @@ export class SupabaseRepository implements Repository {
       path: input.path || '/',
       client_id: input.clientId ?? null,
       referrer: input.referrer ?? null,
+      utm_source: input.utmSource ?? null,
+      utm_medium: input.utmMedium ?? null,
+      utm_campaign: input.utmCampaign ?? null,
+      utm_content: input.utmContent ?? null,
+      utm_term: input.utmTerm ?? null,
     });
     if (error) {
-      await this.fallback.recordPageVisit(input);
+      const { error: baseError } = await this.client.from('page_visits').insert({
+        path: input.path || '/',
+        client_id: input.clientId ?? null,
+        referrer: input.referrer ?? null,
+      });
+      if (baseError) {
+        await this.fallback.recordPageVisit(input);
+      }
     }
   }
 
@@ -1959,7 +2111,7 @@ export class SupabaseRepository implements Repository {
     const d30Iso = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
 
     const [
-      visitsRes,
+      visitsResRaw,
       accountsRes,
       comparisonsRes,
       cartClicksRes,
@@ -1971,7 +2123,7 @@ export class SupabaseRepository implements Repository {
     ] = await Promise.all([
       this.client
         .from('page_visits')
-        .select('created_at')
+        .select('created_at, path, referrer, utm_source, utm_medium, utm_campaign, utm_content')
         .gte('created_at', d30Iso)
         .limit(5000),
       this.client
@@ -2012,12 +2164,31 @@ export class SupabaseRepository implements Repository {
         .limit(200),
     ]);
 
+    let visitsData: Array<Record<string, unknown>> = (visitsResRaw.data ?? []) as Array<
+      Record<string, unknown>
+    >;
+    let visitsError = visitsResRaw.error;
+    if (visitsError) {
+      // Fallback caso a migration 007 ainda não tenha criado colunas utm_*
+      const fallbackVisitsRes = await this.client
+        .from('page_visits')
+        .select('created_at, path, referrer')
+        .gte('created_at', d30Iso)
+        .limit(5000);
+      if (!fallbackVisitsRes.error) {
+        visitsData = (fallbackVisitsRes.data ?? []) as Array<Record<string, unknown>>;
+        visitsError = null;
+      } else {
+        visitsError = fallbackVisitsRes.error;
+      }
+    }
+
     const visitsTotalRes = await this.client
       .from('page_visits')
       .select('id', { count: 'exact', head: true });
 
     const errors: string[] = [];
-    if (visitsRes.error) errors.push(`page_visits: ${visitsRes.error.message}`);
+    if (visitsError) errors.push(`page_visits: ${visitsError.message}`);
     if (accountsRes.error) errors.push(`accounts: ${accountsRes.error.message}`);
     if (comparisonsRes.error) errors.push(`comparisons: ${comparisonsRes.error.message}`);
     if (cartClicksRes.error) errors.push(`cart_links: ${cartClicksRes.error.message}`);
@@ -2027,7 +2198,7 @@ export class SupabaseRepository implements Repository {
     if (feedbackRes.error) errors.push(`match_feedback: ${feedbackRes.error.message}`);
     if (paymentsRes.error) errors.push(`payments: ${paymentsRes.error.message}`);
 
-    const visitRows = visitsRes.data ?? [];
+    const visitRows = visitsData;
     const accountsArr = (accountsRes.data ?? []).map((r) =>
       this.mapAccountRow(r as Record<string, unknown>)
     );
@@ -2101,6 +2272,17 @@ export class SupabaseRepository implements Repository {
         last30Days: visitRows.length,
         total: Number(visitsTotalRes.count ?? visitRows.length),
       },
+      trafficSources: buildTrafficSources(
+        visitRows.map((v) => ({
+          path: String(v.path ?? '/'),
+          referrer: (v.referrer as string | null) ?? null,
+          utmSource: (v.utm_source as string | null) ?? null,
+          utmMedium: (v.utm_medium as string | null) ?? null,
+          utmCampaign: (v.utm_campaign as string | null) ?? null,
+          utmContent: (v.utm_content as string | null) ?? null,
+          createdAt: String(v.created_at),
+        }))
+      ),
       accounts: {
         total: accountsArr.length,
         verifiedEmails: accountsArr.filter((a) => Boolean(a.emailVerifiedAt)).length,

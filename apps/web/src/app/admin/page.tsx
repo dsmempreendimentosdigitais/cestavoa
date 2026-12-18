@@ -6,6 +6,24 @@ interface AdminMetrics {
   generatedAt: string;
   diagnostics?: { storage: 'supabase' | 'memory'; errors: string[] };
   visits: { today: number; last7Days: number; last30Days: number; total: number };
+  trafficSources?: {
+    bySource: Array<{ source: string; medium: string; visits: number }>;
+    byCampaign: Array<{
+      campaign: string;
+      source: string;
+      content: string | null;
+      visits: number;
+    }>;
+    recent: Array<{
+      path: string;
+      source: string;
+      medium: string | null;
+      campaign: string | null;
+      content: string | null;
+      referrer: string | null;
+      createdAt: string;
+    }>;
+  };
   accounts: {
     total: number;
     verifiedEmails: number;
@@ -118,6 +136,10 @@ export default function AdminPage() {
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [utmPreset, setUtmPreset] = useState('meta_ads');
+  const [utmCampaignInput, setUtmCampaignInput] = useState('bh_sacolao_3mercados');
+  const [utmContentInput, setUtmContentInput] = useState('video_01');
+  const [utmCopied, setUtmCopied] = useState(false);
   const [metrics, setMetrics] = useState<AdminMetrics | null>(null);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
@@ -463,6 +485,167 @@ export default function AdminPage() {
                   {metrics.support.total}
                 </div>
               </div>
+            </div>
+
+            {/* Origem de Tráfego & Gerador de Links UTM */}
+            <div className="bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-extrabold text-[#14532D]">
+                    Origem de Tráfego &amp; Campanhas (UTM — últimos 30 dias)
+                  </h2>
+                  <p className="text-xs text-[#78716C]">
+                    Veja exatamente quantos acessos vieram de Meta Ads, Google Ads, Instagram, TikTok ou parceiros e gere links rastreados.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="border border-[#EFEAE0] rounded-xl p-3 space-y-2">
+                  <div className="text-xs font-bold text-[#57534E]">Visitas por canal</div>
+                  {metrics.trafficSources && metrics.trafficSources.bySource.length > 0 ? (
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="border-b border-[#EFEAE0] text-[#78716C]">
+                          <th className="py-1.5 pr-2">Origem</th>
+                          <th className="py-1.5 pr-2">Meio</th>
+                          <th className="py-1.5 text-right">Visitas</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EFEAE0]">
+                        {metrics.trafficSources.bySource.map((s, idx) => (
+                          <tr key={idx}>
+                            <td className="py-1.5 pr-2 font-semibold">{s.source}</td>
+                            <td className="py-1.5 pr-2 text-[#78716C]">{s.medium}</td>
+                            <td className="py-1.5 text-right font-bold tabular-nums">{s.visits}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p className="text-xs text-[#78716C]">Nenhuma visita registrada nos últimos 30 dias.</p>
+                  )}
+                </div>
+
+                <div className="border border-[#EFEAE0] rounded-xl p-3 space-y-2">
+                  <div className="text-xs font-bold text-[#57534E]">Campanhas &amp; Criativos (UTM)</div>
+                  {metrics.trafficSources && metrics.trafficSources.byCampaign.length > 0 ? (
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="border-b border-[#EFEAE0] text-[#78716C]">
+                          <th className="py-1.5 pr-2">Campanha</th>
+                          <th className="py-1.5 pr-2">Canal</th>
+                          <th className="py-1.5 pr-2">Criativo</th>
+                          <th className="py-1.5 text-right">Visitas</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EFEAE0]">
+                        {metrics.trafficSources.byCampaign.map((c, idx) => (
+                          <tr key={idx}>
+                            <td className="py-1.5 pr-2 font-semibold">{c.campaign}</td>
+                            <td className="py-1.5 pr-2 text-[#78716C]">{c.source}</td>
+                            <td className="py-1.5 pr-2 text-[#78716C]">{c.content ?? '—'}</td>
+                            <td className="py-1.5 text-right font-bold tabular-nums">{c.visits}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p className="text-xs text-[#78716C]">
+                      Nenhum clique com UTM ainda. Use o gerador abaixo para seus anúncios e bio.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {(() => {
+                const presetMap: Record<string, { source: string; medium: string }> = {
+                  meta_ads: { source: 'meta', medium: 'paid_social' },
+                  google_ads: { source: 'google', medium: 'cpc' },
+                  instagram_bio: { source: 'instagram', medium: 'organic' },
+                  tiktok_bio: { source: 'tiktok', medium: 'organic' },
+                  parceiro_nutri: { source: 'parceiro', medium: 'referral' },
+                  whatsapp_bh: { source: 'whatsapp', medium: 'community' },
+                };
+                const chosen = presetMap[utmPreset] ?? presetMap.meta_ads;
+                const utmQuery = new URLSearchParams({
+                  utm_source: chosen.source,
+                  utm_medium: chosen.medium,
+                  ...(utmCampaignInput.trim()
+                    ? { utm_campaign: utmCampaignInput.trim().toLowerCase().replace(/\s+/g, '_') }
+                    : {}),
+                  ...(utmContentInput.trim()
+                    ? { utm_content: utmContentInput.trim().toLowerCase().replace(/\s+/g, '_') }
+                    : {}),
+                });
+                const generatedUtmUrl = `https://cestavoa.com.br/?${utmQuery.toString()}`;
+                return (
+                  <div className="rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-3 space-y-2.5">
+                    <div className="text-xs font-bold text-[#14532D]">
+                      Gerador rápido de Link Rastreado (UTM)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#57534E] mb-1">
+                          Canal
+                        </label>
+                        <select
+                          value={utmPreset}
+                          onChange={(e) => setUtmPreset(e.target.value)}
+                          className="w-full rounded-lg border border-[#D6D3CD] bg-white px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="meta_ads">Meta Ads (Instagram/Facebook)</option>
+                          <option value="google_ads">Google Ads (Pesquisa)</option>
+                          <option value="instagram_bio">Instagram Orgânico (Bio/Stories)</option>
+                          <option value="tiktok_bio">TikTok (Bio)</option>
+                          <option value="parceiro_nutri">Nutricionista / Influenciador BH</option>
+                          <option value="whatsapp_bh">Grupos WhatsApp / Condomínios</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#57534E] mb-1">
+                          Campanha / Parceiro
+                        </label>
+                        <input
+                          type="text"
+                          value={utmCampaignInput}
+                          onChange={(e) => setUtmCampaignInput(e.target.value)}
+                          placeholder="ex: bh_sacolao_3mercados"
+                          className="w-full rounded-lg border border-[#D6D3CD] bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#57534E] mb-1">
+                          Criativo / Anúncio
+                        </label>
+                        <input
+                          type="text"
+                          value={utmContentInput}
+                          onChange={(e) => setUtmContentInput(e.target.value)}
+                          placeholder="ex: video_chatgpt"
+                          className="w-full rounded-lg border border-[#D6D3CD] bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="flex-1 min-w-[220px] rounded-lg border border-[#E7E2D8] bg-white px-2.5 py-1.5 text-[11px] text-[#44403C] break-all">
+                        {generatedUtmUrl}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(generatedUtmUrl);
+                          setUtmCopied(true);
+                          window.setTimeout(() => setUtmCopied(false), 2000);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#15803D] text-white text-xs font-bold shrink-0 cursor-pointer"
+                      >
+                        {utmCopied ? 'Copiado!' : 'Copiar link UTM'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Pagamentos & Receita (Mercado Pago) */}

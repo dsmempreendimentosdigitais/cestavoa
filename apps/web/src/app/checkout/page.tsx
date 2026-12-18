@@ -2,6 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { trackInitiateCheckout, trackPurchase } from '../../lib/analytics';
 
 type PlanChoice = 'pro_monthly' | 'pro_yearly' | 'pix_single';
 
@@ -126,6 +127,7 @@ function CheckoutContent() {
   const clientIdRef = useRef(clientId);
   const sessionTokenRef = useRef(sessionToken);
   const brickControllerRef = useRef<MpBrickController | null>(null);
+  const checkoutTrackedRef = useRef(false);
 
   useEffect(() => {
     emailRef.current = email;
@@ -210,6 +212,15 @@ function CheckoutContent() {
     [plans, selectedPlanId]
   );
 
+  useEffect(() => {
+    if (checkoutTrackedRef.current) return;
+    checkoutTrackedRef.current = true;
+    trackInitiateCheckout({
+      planChoice: selectedPlan.id,
+      amountCents: selectedPlan.amountCents,
+    });
+  }, [selectedPlan.id, selectedPlan.amountCents]);
+
   const handlePaymentSuccess = useCallback(
     (payload: {
       paymentId: string;
@@ -230,6 +241,12 @@ function CheckoutContent() {
       if (payload.payerEmail) {
         window.localStorage.setItem('cestavoa_email', payload.payerEmail);
       }
+      trackPurchase({
+        paymentId: payload.paymentId,
+        planChoice: selectedPlan.id,
+        amountCents: selectedPlan.amountCents,
+        paymentMethod: payload.paymentMethod ?? null,
+      });
       setPendingPix(null);
       setPendingBoleto(null);
       setApprovedState({
@@ -240,7 +257,7 @@ function CheckoutContent() {
         paymentMethod: payload.paymentMethod ?? null,
       });
     },
-    [selectedPlan.amountCents, selectedPlan.title]
+    [selectedPlan.amountCents, selectedPlan.id, selectedPlan.title]
   );
 
   // Monta e gerencia o ciclo de vida do Payment Brick do Mercado Pago

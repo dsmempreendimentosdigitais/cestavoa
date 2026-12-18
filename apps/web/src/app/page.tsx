@@ -13,6 +13,12 @@ import {
   type ShowcaseProduct,
 } from '../data/presets';
 import type { RecipeItem } from '../data/recipes';
+import {
+  captureUtmFromUrl,
+  getStoredUtm,
+  trackCartOutbound,
+  trackCompare,
+} from '../lib/analytics';
 
 type StoreId = 'atacadao' | 'apoio' | 'supernosso';
 type ThemeId = 'branco' | 'creme' | 'noturno';
@@ -826,6 +832,7 @@ export default function HomePage() {
     try {
       if (!window.sessionStorage.getItem('cestavoa_visit_logged')) {
         window.sessionStorage.setItem('cestavoa_visit_logged', '1');
+        const utm = captureUtmFromUrl() ?? getStoredUtm();
         fetch(`${apiBase}/v1/analytics/visit`, {
           method: 'POST',
           headers: {
@@ -835,6 +842,11 @@ export default function HomePage() {
           body: JSON.stringify({
             path: window.location.pathname,
             referrer: document.referrer || undefined,
+            ...(utm?.utmSource ? { utmSource: utm.utmSource } : {}),
+            ...(utm?.utmMedium ? { utmMedium: utm.utmMedium } : {}),
+            ...(utm?.utmCampaign ? { utmCampaign: utm.utmCampaign } : {}),
+            ...(utm?.utmContent ? { utmContent: utm.utmContent } : {}),
+            ...(utm?.utmTerm ? { utmTerm: utm.utmTerm } : {}),
           }),
         }).catch(() => undefined);
       }
@@ -1206,6 +1218,11 @@ export default function HomePage() {
       setBrandSearchItemId(null);
       setBrandSearchResults(null);
       recordHistoryAndSavings(streamedResult, cleanCep, effectiveText);
+      trackCompare({
+        itemCount: streamedResult.stores[0]?.totalItems ?? countInputItems(effectiveText),
+        savingsCents: streamedResult.savingsCents,
+        cheapestStore: streamedResult.stores[0]?.storeName ?? 'Mercado',
+      });
     } catch {
       const demo = buildDemoComparison(cleanCep, effectiveText);
       setResult(demo);
@@ -2025,6 +2042,13 @@ export default function HomePage() {
                     href={activeStore.shortCartUrl}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={() =>
+                      trackCartOutbound({
+                        storeName: activeStore.storeName,
+                        totalCents: activeStore.totalCents,
+                        itemCount: activeStore.matchedCount,
+                      })
+                    }
                     className={`px-4 py-2.5 rounded-xl text-xs font-bold transition ${theme.winnerButton}`}
                   >
                     Abrir carrinho no {activeStore.storeName} →
@@ -2144,7 +2168,14 @@ export default function HomePage() {
                           href={store.shortCartUrl}
                           target="_blank"
                           rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            trackCartOutbound({
+                              storeName: store.storeName,
+                              totalCents: store.totalCents,
+                              itemCount: store.matchedCount,
+                            });
+                          }}
                           className={`inline-flex items-center justify-center w-full px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
                             isSelected ? theme.winnerButton : theme.presetBtn + ' border'
                           }`}
@@ -2530,6 +2561,13 @@ export default function HomePage() {
                     href={savingsStore.shortCartUrl}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={() =>
+                      trackCartOutbound({
+                        storeName: savingsStore.storeName,
+                        totalCents: savingsStore.totalCents,
+                        itemCount: savingsStore.matchedCount,
+                      })
+                    }
                     className={`px-4 py-2.5 rounded-xl text-xs font-bold transition shrink-0 ${theme.winnerButton}`}
                   >
                     Ir para o carrinho mais barato →
@@ -2618,6 +2656,13 @@ export default function HomePage() {
                           href={leg.shortCartUrl}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={() =>
+                            trackCartOutbound({
+                              storeName: leg.storeName,
+                              totalCents: leg.subtotalCents,
+                              itemCount: leg.itemCount,
+                            })
+                          }
                           className={`inline-flex items-center justify-center w-full px-3 py-2 rounded-lg text-xs font-bold transition ${theme.winnerButton}`}
                         >
                           Abrir carrinho {leg.storeName} ({leg.itemCount}) →

@@ -1680,3 +1680,82 @@ test('POST /v1/match/remove-item e quantity=0 excluem item do carrinho e recalcu
   ).json()) as any;
   assert.equal(statusBody.status.comparisonsUsedThisMonth, 1);
 });
+
+test('POST /v1/analytics/visit registra UTMs e agrega trafficSources em GET /v1/admin/dashboard', async () => {
+  const app = createApp({
+    repo: new InMemoryRepository(),
+    cache: new InMemoryCache(),
+    adapterFactory: createMockAdapterFactory(),
+    adminEmail: 'cestavoa@gmail.com',
+    adminPassword: 'secret-pass-utm',
+    delayMs: 0,
+  });
+
+  const v1 = await app.request('/v1/analytics/visit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cestavoa-client': 'utm-u1' },
+    body: JSON.stringify({
+      path: '/',
+      utmSource: 'meta',
+      utmMedium: 'paid_social',
+      utmCampaign: 'bh_sacolao_3mercados',
+      utmContent: 'video_chatgpt',
+    }),
+  });
+  assert.equal(v1.status, 200);
+
+  const v2 = await app.request('/v1/analytics/visit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cestavoa-client': 'utm-u2' },
+    body: JSON.stringify({
+      path: '/',
+      utmSource: 'meta',
+      utmMedium: 'paid_social',
+      utmCampaign: 'bh_sacolao_3mercados',
+      utmContent: 'video_chatgpt',
+    }),
+  });
+  assert.equal(v2.status, 200);
+
+  const v3 = await app.request('/v1/analytics/visit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-cestavoa-client': 'utm-u3' },
+    body: JSON.stringify({
+      path: '/',
+      referrer: 'https://l.instagram.com/',
+    }),
+  });
+  assert.equal(v3.status, 200);
+
+  const loginRes = await app.request('/v1/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cestavoa@gmail.com', password: 'secret-pass-utm' }),
+  });
+  assert.equal(loginRes.status, 200);
+  const { token } = (await loginRes.json()) as { token: string };
+
+  const dashRes = await app.request('/v1/admin/dashboard', {
+    headers: { 'x-admin-token': token },
+  });
+  assert.equal(dashRes.status, 200);
+  const metrics = ((await dashRes.json()) as any).metrics;
+  assert.equal(metrics.visits.total, 3);
+
+  const metaSrc = metrics.trafficSources.bySource.find(
+    (s: any) => s.source === 'meta' && s.medium === 'paid_social'
+  );
+  assert.ok(metaSrc);
+  assert.equal(metaSrc.visits, 2);
+
+  const igSrc = metrics.trafficSources.bySource.find(
+    (s: any) => s.source === 'instagram' && s.medium === 'organico'
+  );
+  assert.ok(igSrc);
+  assert.equal(igSrc.visits, 1);
+
+  assert.equal(metrics.trafficSources.byCampaign.length, 1);
+  assert.equal(metrics.trafficSources.byCampaign[0].campaign, 'bh_sacolao_3mercados');
+  assert.equal(metrics.trafficSources.byCampaign[0].content, 'video_chatgpt');
+  assert.equal(metrics.trafficSources.byCampaign[0].visits, 2);
+});

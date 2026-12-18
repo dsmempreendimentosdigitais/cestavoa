@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { AnalyticsScripts } from '../components/AnalyticsScripts';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -46,6 +47,7 @@ export default function RootLayout({
     <html lang="pt-BR" suppressHydrationWarning>
       <body suppressHydrationWarning className="antialiased min-h-screen">
         {children}
+        <AnalyticsScripts />
       </body>
     </html>
   );
