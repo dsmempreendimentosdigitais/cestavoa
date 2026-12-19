@@ -119,6 +119,8 @@ export function UpgradeModal({
   if (!open) return null;
 
   const shownSavings = Math.max(currentSavingsCents, accountStatus.totalSavedCents);
+  const showPaymentPlans =
+    accountStatus.trialUsed || initialMode === 'plans' || accountStatus.authenticated;
 
   async function requestCodeForIntent(
     targetIntent: 'login' | 'trial',
@@ -330,12 +332,16 @@ export function UpgradeModal({
             />
             <div>
               <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold ${theme.heroPill}`}>
-                Conta &amp; Planos Cestavoa
+                {!accountStatus.authenticated && !accountStatus.trialUsed && initialMode !== 'plans'
+                  ? '7 dias grátis • Sem cartão de crédito'
+                  : 'Conta & Planos Cestavoa'}
               </span>
               <h2 className="text-lg font-extrabold mt-1">
                 {!accountStatus.authenticated && authTab === 'login'
                   ? 'Entre na sua conta Cestavoa'
-                  : 'Desbloqueie listas ilimitadas e divisão em 2 mercados'}
+                  : !accountStatus.trialUsed && initialMode !== 'plans'
+                    ? 'Cadastre seu e-mail e ganhe 7 dias grátis com todos os recursos'
+                    : 'Desbloqueie listas ilimitadas e divisão em 2 mercados'}
               </h2>
             </div>
           </div>
@@ -366,10 +372,16 @@ export function UpgradeModal({
           </div>
         )}
 
-        <div className={`rounded-xl border px-3.5 py-2.5 text-xs ${theme.border} ${theme.textSecondary}`}>
-          <strong>Regra do plano gratuito:</strong> você pode adicionar até{' '}
-          <strong>10 itens</strong> por lista e fazer até <strong>2 comparações por mês</strong>.
-        </div>
+        {!accountStatus.trialUsed && initialMode !== 'plans' ? (
+          <div className={`rounded-xl border px-3.5 py-2.5 text-xs ${theme.border} ${theme.textSecondary}`}>
+            <strong>Incluído nos 7 dias grátis:</strong> listas sem limite de itens • divisão automática em 2 mercados • 56 receitas bônus com lista pronta • <strong>sem cartão de crédito</strong>.
+          </div>
+        ) : (
+          <div className={`rounded-xl border px-3.5 py-2.5 text-xs ${theme.border} ${theme.textSecondary}`}>
+            <strong>Regra do plano gratuito:</strong> você pode adicionar até{' '}
+            <strong>10 itens</strong> por lista e fazer até <strong>2 comparações por mês</strong>.
+          </div>
+        )}
 
         {!accountStatus.authenticated ? (
           <div className={`rounded-xl border p-3.5 space-y-3 ${theme.border}`}>
@@ -591,6 +603,7 @@ export function UpgradeModal({
           </div>
         )}
 
+        {showPaymentPlans && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2 ${theme.border}`}>
             <div>
@@ -644,6 +657,7 @@ export function UpgradeModal({
             </button>
           </div>
         </div>
+        )}
 
         {errorMsg && <p className="text-xs font-medium text-[#DC2626]">{errorMsg}</p>}
         {feedbackMsg && (

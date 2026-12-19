@@ -700,6 +700,8 @@ export default function HomePage() {
   const [brandSearchLoading, setBrandSearchLoading] = useState(false);
   const [brandSearchResults, setBrandSearchResults] = useState<Candidate[] | null>(null);
   const [brandSearchError, setBrandSearchError] = useState<string | null>(null);
+  const [quickAddText, setQuickAddText] = useState('');
+  const resultsRef = useRef<HTMLDivElement | null>(null);
   const qtyReqSeqRef = useRef<Record<string, number>>({});
   const [result, setResult] = useState<ComparisonPayload>(() =>
     buildDemoComparison('30130010', PRESETS.semana.text)
@@ -1035,12 +1037,30 @@ export default function HomePage() {
     void handleCompare(false, generated);
   }
 
+  function scrollToResults() {
+    window.setTimeout(() => {
+      resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  }
+
   function handleSelectWeeklyPreset(text: string, autoCompare = true) {
     setRawText(text);
     setActiveView('comparador');
     if (autoCompare) {
       void handleCompare(false, text);
+      scrollToResults();
     }
+  }
+
+  function handleQuickAddItem(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = quickAddText.trim();
+    if (cleaned.length < 2) return;
+    const nextText = rawText.trim().length > 0 ? `${rawText.trim()}\n${cleaned}` : cleaned;
+    setRawText(nextText);
+    setQuickAddText('');
+    setActiveView('comparador');
+    void handleCompare(false, nextText);
   }
 
   function handleUseRecipeList(recipe: RecipeItem, mode: 'replace' | 'append') {
@@ -1071,6 +1091,15 @@ export default function HomePage() {
         .map((l) => l.trim())
         .filter((l) => l.length >= 2).length
     );
+
+    if (!accountStatus.hasFullAccess && lineCount > accountStatus.freeMaxItems && !accountStatus.trialUsed) {
+      setUpgradeBlockMessage(
+        `Sua lista tem ${lineCount} itens! Cadastre seu e-mail grátis para liberar 7 dias com todos os recursos — listas ilimitadas, divisão em 2 mercados e 56 receitas bônus.`
+      );
+      setUpgradeModalMode('trial');
+      setUpgradeModalOpen(true);
+      return;
+    }
 
     setErrorMsg(null);
     setLoading(true);
@@ -1558,70 +1587,25 @@ export default function HomePage() {
               })}
             </div>
 
-            <span
-              className={`px-3 py-1 rounded-full text-xs font-medium ${
-                offlineDemo
-                  ? 'bg-[#FEF3C7] text-[#92400E]'
-                  : 'bg-[#DCFCE7] text-[#166534]'
-              }`}
-            >
-              {offlineDemo
-                ? 'Modo demonstração offline'
-                : 'API ao vivo conectada'}
-            </span>
-          </div>
-        </div>
-      </header>
-
-      <main className="max-w-7xl mx-auto px-4 py-5 space-y-5">
-        {/* Faixa de status do plano + economia acumulada */}
-        <div
-          className={`rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${theme.border} ${theme.cardBg}`}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            {accountStatus.plan === 'trial' ? (
-              <span className="px-2.5 py-1 rounded-full font-bold bg-[#DCFCE7] text-[#166534]">
-                7 dias grátis ativos ({accountStatus.trialDaysRemaining}{' '}
-                {accountStatus.trialDaysRemaining === 1 ? 'dia restante' : 'dias restantes'}) • Acesso total
-              </span>
-            ) : accountStatus.plan === 'pro' ? (
-              <span className="px-2.5 py-1 rounded-full font-bold bg-[#DCFCE7] text-[#166534]">
-                Plano Pro ativo • Acesso ilimitado
-              </span>
-            ) : (
-              <>
-                <span className={`px-2.5 py-1 rounded-full font-semibold ${theme.tableHeadBg}`}>
-                  Plano gratuito • {accountStatus.comparisonsUsedThisMonth}/
-                  {accountStatus.freeComparisonsLimit} comparações no mês • Até{' '}
-                  {accountStatus.freeMaxItems} itens/lista
-                </span>
-                {!accountStatus.trialUsed && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUpgradeBlockMessage(null);
-                      setUpgradeModalMode('trial');
-                      setUpgradeModalOpen(true);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition ${theme.winnerButton}`}
-                  >
-                    Ativar 7 dias grátis
-                  </button>
-                )}
-              </>
-            )}
-
-            {totalAccumulatedSavedCents > 0 && (
-              <span className={`px-2.5 py-1 rounded-full font-bold ${theme.heroPill}`}>
-                Você já economizou {brl(totalAccumulatedSavedCents)} com o Cestavoa
+            {offlineDemo && (
+              <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-[#FEF3C7] text-[#92400E]">
+                Modo demonstração
               </span>
             )}
-          </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
             {accountStatus.authenticated && accountStatus.email ? (
-              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${theme.border} ${theme.textSecondary}`}>
-                <span>{accountStatus.email}</span>
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs ${theme.border} ${theme.textSecondary}`}>
+                {accountStatus.plan === 'trial' && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#DCFCE7] text-[#166534]">
+                    7d grátis
+                  </span>
+                )}
+                {accountStatus.plan === 'pro' && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#DCFCE7] text-[#166534]">
+                    Pro
+                  </span>
+                )}
+                <span className="max-w-[140px] truncate">{accountStatus.email}</span>
                 <button
                   type="button"
                   onClick={handleLogout}
@@ -1638,33 +1622,23 @@ export default function HomePage() {
                   setUpgradeModalMode('login');
                   setUpgradeModalOpen(true);
                 }}
-                className={`px-3 py-1 rounded-lg border font-semibold transition ${theme.presetBtn}`}
+                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${theme.presetBtn}`}
               >
                 Entrar
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setUpgradeBlockMessage(null);
-                setUpgradeModalMode('plans');
-                setUpgradeModalOpen(true);
-              }}
-              className={`px-3 py-1 rounded-lg border font-semibold transition ${theme.presetBtn}`}
-            >
-              Planos / Pix R$ 2,90
-            </button>
           </div>
         </div>
+      </header>
 
+      <main className="max-w-7xl mx-auto px-4 py-4 sm:py-5 space-y-5">
         {!accountStatus.authenticated && loggedOutBannerVisible && (
           <div
             className={`rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${theme.border} ${theme.cardBg}`}
           >
             <div className={theme.textSecondary}>
               Você saiu da conta{lastLoggedOutEmail ? ` (${lastLoggedOutEmail})` : ''}. Quer voltar
-              com seu plano e histórico?
+              com seu histórico salvo?
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -1689,25 +1663,188 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Layout principal com Menu Lateral Esquerdo + Área de Conteúdo */}
-        <div className="flex flex-col lg:flex-row gap-5 items-start">
-          {/* Menu Lateral Esquerdo */}
-          <aside className="w-full lg:w-64 lg:sticky lg:top-4 shrink-0 space-y-3">
-            <div className={`rounded-2xl border p-3.5 space-y-3 ${theme.border} ${theme.cardBg}`}>
-              <div>
-                <label htmlFor="side-cep-input" className={`block text-[11px] font-bold uppercase tracking-wide mb-1 ${theme.textMuted}`}>
-                  CEP em BH
+        {/* Hero persuasivo + Campo de Lista no topo + Sugestões de Listas Prontas */}
+        <section className={`rounded-2xl border p-4 sm:p-6 space-y-4 ${theme.border} ${theme.cardBg}`}>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1.5 max-w-3xl">
+              <span className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold ${theme.heroPill}`}>
+                Grátis para começar em BH • Atacadão, Apoio Entrega e Super Nosso
+              </span>
+              <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight leading-tight">
+                Compare sua lista nos 3 mercados de BH em segundos e abra o carrinho já montado.
+              </h1>
+              <p className={`text-xs sm:text-sm leading-relaxed ${theme.textSecondary}`}>
+                Cole sua lista do WhatsApp ou ChatGPT, clique em uma lista pronta abaixo ou escolha pelos produtos com foto — economize tempo e dinheiro para receber tudo em casa.
+              </p>
+            </div>
+            {totalAccumulatedSavedCents > 0 && (
+              <span className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 ${theme.heroPill}`}>
+                Você já economizou {brl(totalAccumulatedSavedCents)}
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="w-36 shrink-0">
+                <label
+                  htmlFor="hero-cep-input"
+                  className={`block text-[11px] font-bold uppercase tracking-wide mb-1 ${theme.textMuted}`}
+                >
+                  Seu CEP em BH
                 </label>
                 <input
-                  id="side-cep-input"
+                  id="hero-cep-input"
                   type="text"
                   value={cep}
                   onChange={(e) => setCep(e.target.value)}
                   placeholder="30130-010"
-                  className={`w-full rounded-xl border px-3 py-1.5 text-xs font-semibold ${theme.inputBg}`}
+                  className={`w-full rounded-xl border px-3 py-2 text-sm font-semibold ${theme.inputBg}`}
                 />
               </div>
 
+              <div className="flex-1 min-w-[200px] flex flex-wrap items-center justify-between gap-2 pb-1">
+                <span className={`text-xs ${theme.textMuted}`}>
+                  {liveItemCount}{' '}
+                  {liveItemCount === 1 ? 'item na lista' : 'itens na lista'} • pronto para comparar grátis
+                </span>
+                <div className="flex items-center gap-2">
+                  {history.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCep(history[0].cep);
+                        setRawText(history[0].rawText);
+                        setActiveView('comparador');
+                      }}
+                      className={`text-xs underline font-semibold cursor-pointer ${theme.textSecondary}`}
+                    >
+                      Recarregar última lista ({history[0].itemCount})
+                    </button>
+                  )}
+                  {rawText.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRawText('')}
+                      className={`text-xs underline cursor-pointer ${theme.textMuted}`}
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+              <div className="lg:col-span-8">
+                <label htmlFor="hero-list-textarea" className="sr-only">
+                  Cole ou digite sua lista de compras
+                </label>
+                <textarea
+                  id="hero-list-textarea"
+                  rows={4}
+                  value={rawText}
+                  onChange={(e) => setRawText(e.target.value)}
+                  placeholder={'Cole sua lista aqui (1 item por linha):\n5 caixas de leite integral\n1 arroz branco 5kg\n1kg banana prata\n500g carne moída patinho'}
+                  className={`w-full h-full min-h-[108px] rounded-xl border p-3 text-sm leading-relaxed ${theme.inputBg}`}
+                />
+              </div>
+              <div className="lg:col-span-4 flex flex-col justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveView('comparador');
+                    void handleCompare(false);
+                    scrollToResults();
+                  }}
+                  disabled={loading}
+                  className={`w-full flex-1 min-h-[54px] px-4 py-3 rounded-xl text-sm font-extrabold transition disabled:opacity-60 cursor-pointer ${theme.ctaPrimary}`}
+                >
+                  {loading ? 'Comparando nos 3 mercados...' : 'Comparar grátis nos 3 mercados →'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('vitrine')}
+                  className={`w-full px-3 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer ${theme.presetBtn}`}
+                >
+                  Ou montar clicando nas fotos →
+                </button>
+              </div>
+            </div>
+
+            {!accountStatus.hasFullAccess && liveItemCount > accountStatus.freeMaxItems && (
+              <div className="rounded-xl border border-[#15803D]/40 bg-[#ECFDF5] text-[#14532D] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5 max-w-2xl">
+                  <div className="font-extrabold text-sm">
+                    {accountStatus.trialUsed
+                      ? `Sua lista tem ${liveItemCount} itens`
+                      : `Sua lista tem ${liveItemCount} itens — libere 7 dias grátis com todos os recursos!`}
+                  </div>
+                  <p className="leading-relaxed">
+                    {accountStatus.trialUsed
+                      ? 'Para comparar listas acima de 10 itens, escolha liberar sua conta.'
+                      : 'No modo sem cadastro você compara até 10 itens grátis. Cadastre seu e-mail agora e desbloqueie listas ilimitadas, divisão em 2 mercados e as 56 receitas bônus.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUpgradeBlockMessage(
+                      accountStatus.trialUsed
+                        ? `Sua lista tem ${liveItemCount} itens. Libere acesso completo para comparar tudo de uma vez.`
+                        : `Sua lista tem ${liveItemCount} itens! Cadastre seu e-mail grátis para liberar 7 dias com todos os recursos.`
+                    );
+                    setUpgradeModalMode(accountStatus.trialUsed ? 'plans' : 'trial');
+                    setUpgradeModalOpen(true);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-extrabold bg-[#15803D] hover:bg-[#166534] text-white shrink-0 cursor-pointer transition"
+                >
+                  {accountStatus.trialUsed
+                    ? 'Liberar lista completa →'
+                    : 'Cadastrar e liberar 7 dias grátis →'}
+                </button>
+              </div>
+            )}
+
+            {errorMsg && <p className="text-xs font-medium text-[#DC2626]">{errorMsg}</p>}
+          </div>
+
+          {/* Listas Prontas em destaque */}
+          <div className={`pt-3 border-t space-y-2 ${theme.border}`}>
+            <div className={`text-xs font-bold ${theme.textSecondary}`}>
+              Ou clique em uma lista pronta (depois é só ajustar marcas, quantidades ou adicionar novos itens):
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              {WEEKLY_PRESETS.map((preset) => {
+                const count = preset.text.split(/\r?\n/).filter((l) => l.trim().length >= 2).length;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleSelectWeeklyPreset(preset.text, true)}
+                    title={preset.subtitle}
+                    className={`rounded-xl border p-2.5 text-left transition cursor-pointer hover:opacity-95 ${theme.presetBtn}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-bold uppercase opacity-75">{preset.badge}</span>
+                      <span className={`text-[10px] tabular-nums ${theme.textMuted}`}>{count} itens</span>
+                    </div>
+                    <div className="text-xs font-extrabold leading-snug mt-0.5">{preset.label}</div>
+                    <div className={`text-[11px] leading-tight mt-0.5 line-clamp-2 ${theme.textMuted}`}>
+                      {preset.subtitle}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Layout principal com Menu Lateral Esquerdo + Área de Conteúdo */}
+        <div ref={resultsRef} className="flex flex-col lg:flex-row gap-5 items-start scroll-mt-4">
+          {/* Menu Lateral Esquerdo */}
+          <aside className="w-full lg:w-64 lg:sticky lg:top-4 shrink-0 space-y-3">
+            <div className={`rounded-2xl border p-3.5 space-y-1.5 ${theme.border} ${theme.cardBg}`}>
               <div className="space-y-1.5" role="tablist" aria-label="Modos de compra Cesta Voa">
                 <div className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>
                   Navegação
@@ -1786,27 +1923,6 @@ export default function HomePage() {
                 })}
               </div>
             </div>
-
-            {/* Listas Prontas da Semana na lateral esquerda */}
-            <div className={`rounded-2xl border p-3.5 space-y-2 ${theme.border} ${theme.cardBg}`}>
-              <div className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>
-                Listas Prontas da Semana
-              </div>
-              <div className="flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-visible pb-1 lg:pb-0">
-                {WEEKLY_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleSelectWeeklyPreset(preset.text, true)}
-                    title={preset.subtitle}
-                    className={`px-2.5 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer shrink-0 lg:w-full text-left ${theme.presetBtn}`}
-                  >
-                    <div className="font-bold leading-tight">{preset.label}</div>
-                    <div className={`text-[11px] truncate ${theme.textMuted}`}>{preset.subtitle}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
           </aside>
 
           {/* Área Principal Direita */}
@@ -1837,119 +1953,44 @@ export default function HomePage() {
               />
             )}
 
-            {/* Comparador: Editor de Lista no topo + Resultados ocupando 100% da largura */}
+            {/* Comparador: Barra rápida para adicionar item + Resultados ocupando 100% da largura */}
             {activeView === 'comparador' && (
             <section className="space-y-4">
               <div className={`border rounded-2xl p-4 space-y-3 ${theme.border} ${theme.cardBg}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${theme.heroPill}`}>
-                      Do cardápio ao carrinho em 60 segundos
-                    </span>
-                    <h1 className="text-lg sm:text-xl font-extrabold tracking-tight mt-1">
-                      Sua lista comparada nos 3 mercados de BH
-                    </h1>
+                    <h2 className="text-base sm:text-lg font-extrabold tracking-tight">
+                      Comparação nos 3 mercados de BH
+                    </h2>
+                    <p className={`text-xs ${theme.textMuted}`}>
+                      Ajuste marcas e quantidades direto abaixo ou adicione um novo item na hora.
+                    </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setActiveView('vitrine')}
                     className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${theme.presetBtn}`}
                   >
-                    + Adicionar produtos com foto
+                    + Escolher mais com foto
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
-                  <div className="lg:col-span-8 space-y-2">
-                    <textarea
-                      rows={4}
-                      value={rawText}
-                      onChange={(e) => setRawText(e.target.value)}
-                      placeholder="5 caixas de leite integral&#10;1 arroz branco 5kg&#10;1kg banana prata"
-                      className={`w-full rounded-xl border p-3 text-xs sm:text-sm ${theme.inputBg}`}
-                    />
-                  </div>
-                  <div className="lg:col-span-4 space-y-2">
-                    {!accountStatus.hasFullAccess && (
-                      <div
-                        className={`rounded-xl border px-3 py-2 text-xs space-y-1 ${
-                          liveItemCount > accountStatus.freeMaxItems ||
-                          accountStatus.comparisonsUsedThisMonth >= accountStatus.freeComparisonsLimit
-                            ? 'border-[#F59E0B] bg-[#FEF3C7] text-[#92400E]'
-                            : `${theme.border} ${theme.tableHeadBg}`
-                        }`}
-                      >
-                        <div className="font-semibold">
-                          Plano gratuito: {liveItemCount}/{accountStatus.freeMaxItems} itens •{' '}
-                          {accountStatus.comparisonsUsedThisMonth}/
-                          {accountStatus.freeComparisonsLimit} comp./mês
-                        </div>
-                        {liveItemCount > accountStatus.freeMaxItems && (
-                          <div className="flex flex-wrap gap-1 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setUpgradeBlockMessage(
-                                  `Sua lista tem ${liveItemCount} itens. No plano gratuito o limite é de até 10 itens e 2 comparações por mês.`
-                                );
-                                setUpgradeModalMode('trial');
-                                setUpgradeModalOpen(true);
-                              }}
-                              className="px-2 py-1 rounded-lg font-bold bg-[#15803D] text-white"
-                            >
-                              Ativar 7 dias grátis
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setUpgradeBlockMessage(
-                                  `Libere esta lista de ${liveItemCount} itens por R$ 2,90 via Pix ou ative 7 dias grátis.`
-                                );
-                                setUpgradeModalMode('plans');
-                                setUpgradeModalOpen(true);
-                              }}
-                              className="px-2 py-1 rounded-lg font-bold bg-white/80 text-[#92400E] border border-[#F59E0B]"
-                            >
-                              Pix R$ 2,90
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {errorMsg && <p className="text-xs font-medium text-[#DC2626]">{errorMsg}</p>}
-
-                    <button
-                      type="button"
-                      onClick={() => handleCompare(false)}
-                      disabled={loading}
-                      className={`w-full py-2.5 rounded-xl text-sm font-bold transition disabled:opacity-60 cursor-pointer ${theme.ctaPrimary}`}
-                    >
-                      {loading ? 'Comparando nos 3 mercados...' : 'Comparar nos 3 mercados'}
-                    </button>
-
-                    {history.length > 0 && (
-                      <div className="pt-1 space-y-1">
-                        <div className={`text-[11px] font-bold uppercase ${theme.textMuted}`}>
-                          Última lista salva:
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCep(history[0].cep);
-                            setRawText(history[0].rawText);
-                          }}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${theme.presetBtn}`}
-                        >
-                          <span className="truncate">
-                            {history[0].itemCount} itens • {history[0].cheapestStoreName}
-                          </span>
-                          <span className="underline shrink-0">Recarregar</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <form onSubmit={handleQuickAddItem} className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={quickAddText}
+                    onChange={(e) => setQuickAddText(e.target.value)}
+                    placeholder="+ Adicionar novo item rápido (ex: 1kg banana prata, 1 café 500g...)"
+                    className={`flex-1 rounded-xl border px-3 py-2 text-xs sm:text-sm ${theme.inputBg}`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={loading || quickAddText.trim().length < 2}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-50 cursor-pointer shrink-0 ${theme.winnerButton}`}
+                  >
+                    Adicionar e comparar
+                  </button>
+                </form>
               </div>
 
               <div className="space-y-4">
@@ -2672,7 +2713,9 @@ export default function HomePage() {
                           type="button"
                           onClick={() => {
                             setUpgradeBlockMessage(
-                              'A divisão automática em 2 mercados faz parte dos 7 dias grátis, Plano Pro (R$ 9,90/mês) ou Pix avulso (R$ 2,90).'
+                              accountStatus.trialUsed
+                                ? 'Desbloqueie a divisão automática em 2 mercados para economizar ainda mais.'
+                                : 'Cadastre seu e-mail grátis e libere 7 dias com todos os recursos, incluindo a divisão automática em 2 mercados!'
                             );
                             setUpgradeModalMode(accountStatus.trialUsed ? 'plans' : 'trial');
                             setUpgradeModalOpen(true);
@@ -2690,14 +2733,18 @@ export default function HomePage() {
                     type="button"
                     onClick={() => {
                       setUpgradeBlockMessage(
-                        'Desbloqueie os 2 carrinhos divididos ativando os 7 dias grátis ou por R$ 2,90 no Pix.'
+                        accountStatus.trialUsed
+                          ? 'Desbloqueie os 2 carrinhos divididos para economizar ainda mais na compra.'
+                          : 'Cadastre seu e-mail grátis e libere 7 dias com todos os recursos, incluindo os 2 carrinhos divididos!'
                       );
                       setUpgradeModalMode(accountStatus.trialUsed ? 'plans' : 'trial');
                       setUpgradeModalOpen(true);
                     }}
                     className={`w-full py-2.5 rounded-xl text-xs font-bold transition ${theme.ctaPrimary}`}
                   >
-                    Desbloquear divisão em 2 mercados (7 dias grátis ou R$ 2,90) →
+                    {accountStatus.trialUsed
+                      ? 'Desbloquear divisão em 2 mercados →'
+                      : 'Desbloquear divisão em 2 mercados nos 7 dias grátis →'}
                   </button>
                 )}
               </div>

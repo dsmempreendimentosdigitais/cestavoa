@@ -53,7 +53,7 @@ export function RecipesBonusSection({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${theme.heroPill}`}>
-                Bônus Planos Pagos • 56 Receitas com Lista Pronta
+                Bônus Exclusivo • 56 Receitas com Lista Pronta
               </span>
               {hasFullAccess ? (
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#DCFCE7] text-[#166534]">
@@ -61,7 +61,7 @@ export function RecipesBonusSection({
                 </span>
               ) : (
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#FEF3C7] text-[#92400E]">
-                  1 amostra grátis por categoria • 52 exclusivas Pro / 7 dias grátis
+                  1 amostra grátis por categoria • todas liberadas nos 7 dias grátis
                 </span>
               )}
             </div>
@@ -78,7 +78,7 @@ export function RecipesBonusSection({
               type="button"
               onClick={() =>
                 onRequireUpgrade(
-                  'Desbloqueie todas as 56 receitas com listas automáticas (Lanches Fit e Tradicionais, Almoço, Janta e Sobremesas) nos 7 dias grátis ou no Plano Pro (R$ 9,90/mês).'
+                  'Cadastre seu e-mail grátis para liberar 7 dias com todos os recursos — incluindo todas as 56 receitas com listas automáticas (Lanches Fit e Tradicionais, Almoço, Janta e Sobremesas)!'
                 )
               }
               className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 ${theme.ctaPrimary}`}
